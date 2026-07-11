@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parsivision"
+version = "0.1.0"
+description = "Persian OCR and structured document-data extraction toolkit (PoC)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+authors = [{ name = "ParsiVision" }]
+keywords = ["persian", "farsi", "ocr", "document-ai", "information-extraction"]
+dependencies = [
+    "Pillow>=10.0",
+    "numpy>=1.24",
+    "arabic-reshaper>=3.0",
+    "python-bidi>=0.4",
+    "pytesseract>=0.3.10",
+]
+
+[project.optional-dependencies]
+preprocess = ["opencv-python-headless>=4.8"]
+hf = ["datasets>=2.14"]
+hezar = ["hezar>=1.0"]
+paddle = ["paddleocr>=2.7"]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+parsivision = "parsivision.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["parsivision*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
