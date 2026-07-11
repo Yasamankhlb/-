@@ -1,0 +1,23 @@
+# Core runtime dependencies for the ParsiVision PoC.
+# The package degrades gracefully if optional/model deps are missing.
+
+# Image rendering + processing
+Pillow>=10.0
+numpy>=1.24
+
+# Persian/Arabic shaping for the synthetic generator (correct glyph joining)
+arabic-reshaper>=3.0
+python-bidi>=0.4
+
+# Tesseract baseline backend (also requires the `tesseract-ocr` system binary
+# plus the `fas` and `ara` language packs)
+pytesseract>=0.3.10
+
+# Optional preprocessing (deskew/binarize). Comment out if not needed.
+opencv-python-headless>=4.8
+
+# --- Optional, not installed by default (heavy) ---
+# hezar               # hezarai/trocr-base-fa-v2, crnn-base-fa-v2
+# paddleocr           # Arabic-script detector+recognizer
+# datasets            # to materialize HF datasets via parsivision.datasets
+# pytest              # test suite
