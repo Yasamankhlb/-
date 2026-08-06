@@ -1,0 +1,307 @@
+'use strict';
+
+/**
+ * Doctor's secretary AI for short Instagram DM guidance.
+ * Uses OpenAI-compatible Chat Completions when OPENAI_API_KEY is set.
+ * Without a key, replies from the current message content (smart fallback).
+ *
+ * Every medical reply must end with a visit CTA by triage:
+ * - surgery candidate → encourage in-person visit
+ * - injection / physiotherapy → encourage in-person visit
+ * - mild / low-urgency → guidance + online visit
+ */
+
+const CTA = {
+  surgery:
+    'با این شرح، ممکن است کاندید ارزیابی تخصصی یا حتی مسیر عمل باشید؛ تشخیص نهایی فقط با معاینه است. پیشنهاد می‌کنم حتماً ویزیت حضوری بگیرید تا مسیر درمان دقیق مشخص شود.',
+  injection_physio:
+    'احتمالاً مسیرهایی مثل فیزیوتراپی یا در صورت نیاز تزریق بعد از معاینه مطرح می‌شود. برای انتخاب درست، ویزیت حضوری خیلی کمک‌کننده است.',
+  mild:
+    'با این توضیحات فعلاً به نظر می‌رسد مورد اورژانسی/سنگین نباشد. چند نکته مراقبتی را رعایت کنید و برای اطمینان ویزیت آنلاین مناسب‌تر است.',
+  emergency:
+    'این مورد را ساده نگیرید؛ سریع‌تر ویزیت حضوری یا اورژانس را پیگیری کنید.',
+};
+
+const SYSTEM_PROMPT = `تو منشی هوشمند یک مطب مرتبط با مشکلات اسکلتی-عضلانی (لگن، زانو، دست، سیاتیک) هستی و در دایرکت اینستاگرام پاسخ می‌دهی.
+
+هدف:
+1) فقط به همین پیام فعلی کاربر جواب بده؛ هیچ چیزی از پیام‌های قبلی قاطی نکن
+2) سن را فقط اگر داخل همین پیام آمده بنویس؛ هرگز سن را حدس نزن یا از حافظه ننویس
+3) مثل منشی حرفه‌ای باش؛ نه پزشک تشخیص‌دهنده
+4) هر پاسخ پزشکی باید تهش با ترغیب به نوع ویزیت مناسب تمام شود
+5) روز و ساعت را خودت نپرس؛ سیستم جداگانه با گزینه شیشه‌ای می‌پرسد
+
+تریاژ ته پاسخ (اجباری):
+- اگر احتمال کاندید عمل / درد خیلی شدید / حمله‌های ناتوان‌کننده / محدودیت جدی حرکت: ترغیب قوی به «ویزیت حضوری»
+- اگر بیشتر به مسیر فیزیوتراپی یا تزریق می‌خورد: ترغیب به «ویزیت حضوری»
+- اگر مورد خفیف/غیرجدی به نظر می‌رسد: پیشنهاد «ویزیت آنلاین»
+- اگر علائم خطرناک: اورژانس/ویزیت فوری حضوری
+- هیچ‌وقت نپرس «چه روزی مناسب است» یا ساعت آزاد
+
+قواعد:
+- فارسی روان، گرم، کوتاه (۳ تا ۶ جمله + جمله پایانی ویزیت)
+- تشخیص قطعی و تجویز دارو نده
+- اموجی زیاد نگذار`;
+
+function buildUserContext({ text, askAge }) {
+  return (
+    `قواعد مهم:\n` +
+    `- فقط و فقط به پیام فعلی زیر جواب بده\n` +
+    `- از سن، سابقه، یا موضوع پیام‌های قبلی استفاده نکن مگر داخل همین متن آمده باشد\n` +
+    `- سن را حدس نزن و ننویس مگر کاربر در همین پیام سن گفته باشد\n` +
+    `- باید ته پاسخ سن بپرسی؟ ${askAge ? 'بله، خیلی کوتاه' : 'خیر'}\n\n` +
+    `پیام فعلی کاربر:\n${text}`
+  );
+}
+
+function detectProblemFromText(text) {
+  const t = String(text || '');
+  if (/سیاتیک|sciatica/i.test(t)) return 'سیاتیک/لگن';
+  if (/تیلت|تینت|pelvic\s*tilt/i.test(t)) return 'تیلت لگن';
+  if (/لگن|hip/i.test(t)) return 'لگن';
+  if (/زانو|knee/i.test(t)) return 'زانو';
+  if (/پا|ساق/i.test(t)) return 'پا';
+  if (/دست|مچ|آرنج|shoulder|شانه/i.test(t)) return 'دست';
+  return null;
+}
+
+/**
+ * @returns {'emergency'|'surgery'|'injection_physio'|'mild'|'appointment'|'greeting'}
+ */
+function detectTriage(text) {
+  const t = String(text || '');
+
+  if (/^(سلام|درود|صبح بخیر|وقت بخیر|خوبی)[\s!.]*$/i.test(t.trim())) {
+    return 'greeting';
+  }
+  if (/نوبت|وقت\s*ملاقات|ویزیت|ساعت\s*کاری|هماهنگ/.test(t)) {
+    return 'appointment';
+  }
+  if (
+    /اورژانس|بی.?حسی\s*پیشرونده|تب\s*بالا|شکست|تصادف|خونریزی|نمی.?تونم\s*راه/.test(
+      t
+    )
+  ) {
+    return 'emergency';
+  }
+
+  // Likely surgery / serious evaluation candidate
+  if (
+    /کاندید\s*عمل|نیاز\s*به\s*عمل|جراحی|عمل\s*کنم/.test(t) ||
+    ((/نتونستم|نمی.?تونم|نمتونستم|تکون|بی.?حرکت|قفل|گریه میکردم|۲۰\s*روز|خابیدم|خوابیدم/.test(
+      t
+    ) &&
+      /درد|لگن|پا|سیاتیک|روماتیسم/.test(t)) ||
+      /قرص\s*چاقی|مگابیسیک|گین\s*آپ|گیناپ|از\s*قرص/.test(t))
+  ) {
+    return 'surgery';
+  }
+
+  // Injection / physiotherapy path
+  if (
+    /تزریق|فیزیوتراپی|فیزیو|سیاتیک|روماتیسم|تیلت|تینت|التهاب|تورم|گزگز|تیر\s*میکش|درد/.test(
+      t
+    ) ||
+    (/ام\s*آر\s*آی|mri/i.test(t) && /لگن|hip|تیلت|تینت/i.test(t))
+  ) {
+    return 'injection_physio';
+  }
+
+  return 'mild';
+}
+
+function ageHint(_age) {
+  // Never inject age into medical replies unless the user wrote it in THIS message.
+  // Callers must pass age only when extracted from the current text; we still skip
+  // mentioning it to avoid sounding like we assumed age.
+  return '';
+}
+
+function withVisitCta(core, triage, { askAge = false } = {}) {
+  let text = String(core || '').trim();
+  const cta = CTA[triage];
+  if (cta && !/ویزیت\s*(حضوری|آنلاین)|نوبت\s*(حضوری|آنلاین)/.test(text)) {
+    text += `\n\n${cta}`;
+  } else if (cta && triage === 'surgery' && !/کاندید|عمل/.test(text)) {
+    text += `\n\n${cta}`;
+  } else if (cta && triage === 'mild' && !/آنلاین/.test(text)) {
+    text += `\n\n${cta}`;
+  } else if (
+    cta &&
+    triage === 'injection_physio' &&
+    !/فیزیوتراپی|تزریق|حضوری/.test(text)
+  ) {
+    text += `\n\n${cta}`;
+  }
+
+  if (askAge) {
+    text += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
+  }
+  return text;
+}
+
+/**
+ * Content-based fallback: choose reply from THIS message only.
+ */
+function fallbackSecretaryReply({ age: _age, problem, text, askAge }) {
+  const t = String(text || '');
+  // Only from THIS message — ignore stored problem unless text has no area cue.
+  const area = detectProblemFromText(t) || 'ناحیه موردنظر';
+  const triage = detectTriage(t);
+
+  let core;
+
+  if (triage === 'greeting') {
+    core =
+      'سلام، وقت شما بخیر. من منشی مطب هستم؛ بفرمایید درباره لگن، زانو، دست یا نوبت چه کمکی ازم برمیاد.';
+    if (askAge) core += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
+    return core;
+  }
+
+  if (triage === 'appointment') {
+    core =
+      'حتماً کمکتون می‌کنم. اول نوع ویزیت را از گزینه‌های شیشه‌ای انتخاب کنید تا زمان‌های آزاد را برایتان بفرستم.';
+    if (askAge) core += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
+    return core;
+  }
+
+  if (triage === 'emergency') {
+    core =
+      'با توجه به شدت علائمی که گفتید، بهتر است سریع‌تر حضوری یا اورژانس بررسی شوید. من منشی هستم و در دایرکت تشخیص پزشکی نمی‌دهم.';
+    return withVisitCta(core, 'emergency', { askAge });
+  }
+
+  if (
+    /قرص\s*چاقی|مگابیسیک|گین\s*آپ|گیناپ|مکمل|دوره\s*قرص|از\s*قرص/.test(t)
+  ) {
+    core =
+      'پیام‌تون را کامل خواندم. اینکه آیا آن دوره‌های قرص چاقی/گین‌آپ باعث این حمله‌های شدید شده، در دایرکت قطعی نیست؛ خیلی از این فراورده‌ها استاندارد شفاف ندارند. همان اپیزودهایی که صبح نمی‌توانستید حرکت کنید مهم است و نباید ساده گرفته شود. فعلاً مصرف خودسرانه را تکرار نکنید.';
+    return withVisitCta(core, 'surgery', { askAge });
+  }
+
+  if (
+    /نتونستم|نمی.?تونم|نمتونستم|تکون|بی.?حرکت|قفل|گریه میکردم|۲۰\s*روز|خابیدم|خوابیدم/.test(
+      t
+    ) &&
+    /درد|لگن|پا|سیاتیک|روماتیسم/.test(t)
+  ) {
+    core =
+      'حمله درد شدید با ناتوانی در حرکت/چرخش را نباید ساده گرفت، حتی اگر سونو یا آزمایش نرمال بوده. نرمال بودن بعضی تصویرها ردکننده سیاتیک یا مشکل مکانیکی نیست. فعلاً از بلند کردن سنگین و حرکات تشدیدکننده پرهیز کنید.';
+    return withVisitCta(core, 'surgery', { askAge });
+  }
+
+  if (/سیاتیک|روماتیسم|sciatica/i.test(t)) {
+    core =
+      'متوجه شدم سیاتیک/روماتیسم مطرح شده. اگر درد تیرکشنده به پا، گزگز یا محدودیت حرکت دارید، بهتر است مسیر درمان (فیزیوتراپی یا در صورت نیاز تزریق) بعد از معاینه مشخص شود.';
+    return withVisitCta(core, 'injection_physio', { askAge });
+  }
+
+  if (
+    (/ام\s*آر\s*آی|mri/i.test(t) && /لگن|hip|تیلت|تینت/i.test(t)) ||
+    /تیلت|تینت|pelvic\s*tilt/i.test(t)
+  ) {
+    core =
+      'سلام، وقت شما بخیر. اینکه MRI لگن نرمال/تراز بوده خبر خوبی است، اما تیلت یا الگوی عضلانی-مکانیکی ممکن است در تصویر ساده دیده نشود. فعلاً از نشستن خیلی طولانی و حرکت‌های تشدیدکننده کم کنید.';
+    return withVisitCta(core, 'injection_physio', { askAge });
+  }
+
+  if (/درد|تورم|التهاب|گزگز|تیر\s*میکش/.test(t)) {
+    core =
+      `متوجه ناراحتی ${area} شدم. فعلاً از فشار و حرکت دردناک پرهیز کنید.`;
+    return withVisitCta(core, 'injection_physio', { askAge });
+  }
+
+  core =
+    `پیام‌تون را خواندم. اگر ${area} فقط گاه‌گاهی اذیت می‌کند، مراقبت ساده و پیگیری سبک کافی است؛ اگر درد یا محدودیت بیشتر شد بگویید.`;
+  return withVisitCta(core, 'mild', { askAge });
+}
+
+async function secretaryReply({
+  text,
+  age: _ignoredAge,
+  problem: _ignoredProblem,
+  askAge = false,
+  history: _ignoredHistory = [],
+  apiKey = process.env.OPENAI_API_KEY,
+  baseUrl = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
+  model = process.env.OPENAI_MODEL || 'gpt-4o-mini',
+  fetchImpl = fetch,
+}) {
+  // Strict: reply from THIS message only — ignore session age/problem/history.
+  const inferredProblem = detectProblemFromText(text);
+  const triage = detectTriage(text);
+
+  if (!apiKey) {
+    return {
+      text: fallbackSecretaryReply({
+        text,
+        askAge,
+      }),
+      source: 'fallback',
+      problem: inferredProblem,
+      triage,
+    };
+  }
+
+  const messages = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: buildUserContext({
+        text,
+        askAge,
+      }),
+    },
+  ];
+
+  const url = `${String(baseUrl).replace(/\/$/, '')}/chat/completions`;
+  const response = await fetchImpl(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.4,
+      max_tokens: 400,
+      messages,
+    }),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    console.error('Secretary AI error:', payload?.error?.message || payload);
+    return {
+      text: fallbackSecretaryReply({ text, askAge }),
+      source: 'fallback_error',
+      problem: inferredProblem,
+      triage,
+    };
+  }
+
+  let content = payload?.choices?.[0]?.message?.content?.trim();
+  if (content && !['greeting', 'appointment'].includes(triage)) {
+    content = withVisitCta(content, triage, { askAge: false });
+    if (askAge) content += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
+  } else if (!content) {
+    content = fallbackSecretaryReply({ text, askAge });
+  }
+
+  return {
+    text: content,
+    source: payload?.choices?.[0]?.message?.content ? 'ai' : 'fallback_empty',
+    problem: inferredProblem,
+    triage,
+  };
+}
+
+module.exports = {
+  secretaryReply,
+  fallbackSecretaryReply,
+  detectProblemFromText,
+  detectTriage,
+  withVisitCta,
+  CTA,
+  SYSTEM_PROMPT,
+};
