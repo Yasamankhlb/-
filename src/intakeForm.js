@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 
-/** @typedef {'idle' | 'awaiting_age' | 'awaiting_problem' | 'chatting'} FormStep */
+/** @typedef {'idle' | 'awaiting_age' | 'chatting'} FormStep */
 
 const AGE_OPTIONS = [
   { title: 'زیر ۲۰', payload: 'AGE_LT_20', label: 'زیر ۲۰' },
@@ -13,20 +13,8 @@ const AGE_OPTIONS = [
   { title: 'بالای ۶۰', payload: 'AGE_GT_60', label: 'بالای ۶۰' },
 ];
 
-const PROBLEM_OPTIONS = [
-  { title: 'لگن', payload: 'PROBLEM_HIP', label: 'لگن' },
-  { title: 'زانو', payload: 'PROBLEM_KNEE', label: 'زانو' },
-  { title: 'دست', payload: 'PROBLEM_HAND', label: 'دست' },
-];
-
 const AGE_BY_PAYLOAD = Object.fromEntries(AGE_OPTIONS.map((o) => [o.payload, o.label]));
 const AGE_BY_TEXT = Object.fromEntries(AGE_OPTIONS.map((o) => [o.label, o.label]));
-const PROBLEM_BY_PAYLOAD = Object.fromEntries(
-  PROBLEM_OPTIONS.map((o) => [o.payload, o.label])
-);
-const PROBLEM_BY_TEXT = Object.fromEntries(
-  PROBLEM_OPTIONS.map((o) => [o.label, o.label])
-);
 
 const SESSION_FILE = path.join(__dirname, '..', '.sessions.json');
 
@@ -43,8 +31,10 @@ class IntakeFormStore {
       if (!fs.existsSync(this.filePath)) return;
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
       for (const [k, v] of Object.entries(raw || {})) {
-        // migrate old "done" sessions to chatting
-        if (v?.step === 'done') v.step = 'chatting';
+        if (v?.step === 'done' || v?.step === 'awaiting_problem') {
+          v.step = v.age ? 'chatting' : 'idle';
+        }
+        if (!Array.isArray(v.history)) v.history = [];
         this.sessions.set(k, v);
       }
     } catch (_err) {
@@ -53,18 +43,21 @@ class IntakeFormStore {
   }
 
   #save() {
-    const obj = Object.fromEntries(this.sessions.entries());
-    fs.writeFileSync(this.filePath, JSON.stringify(obj, null, 2));
+    fs.writeFileSync(
+      this.filePath,
+      JSON.stringify(Object.fromEntries(this.sessions.entries()), null, 2)
+    );
   }
 
   get(senderId) {
-    return this.sessions.get(senderId) || { step: 'idle', updatedAt: Date.now() };
+    return this.sessions.get(senderId) || { step: 'idle', history: [], updatedAt: Date.now() };
   }
 
   set(senderId, data) {
     const prev = this.get(senderId);
     this.sessions.set(senderId, {
       history: prev.history || [],
+      ...prev,
       ...data,
       updatedAt: Date.now(),
     });
@@ -104,138 +97,91 @@ function resolveAge(text, payload) {
   return null;
 }
 
-function resolveProblem(text, payload) {
-  if (payload && PROBLEM_BY_PAYLOAD[payload]) return PROBLEM_BY_PAYLOAD[payload];
-  const cleaned = String(text || '').trim();
-  return PROBLEM_BY_TEXT[cleaned] || null;
-}
-
-function introText() {
-  return (
-    'سلام، ممنون از پیام‌تون.\n\n' +
-    'قبل از اینکه بتونیم جواب بدیم، لازم است این دو مورد را به ما بگویید:\n' +
-    '۱) سن\n' +
-    '۲) نوع مشکل (لگن / زانو / دست)\n\n' +
-    'از گزینه‌های شیشه‌ای زیر انتخاب کنید.'
-  );
-}
-
-async function handleIntakeForm({ senderId, text, payload = null, store, send }) {
+/**
+ * AI-first flow:
+ * - answer first
+ * - if age missing, soft-ask age with glass chips after the answer
+ * - if user taps age, save and acknowledge
+ */
+async function handleConversation({
+  senderId,
+  text,
+  payload = null,
+  store,
+  send,
+  askAi,
+}) {
   const session = store.get(senderId);
   const incoming = String(text || '').trim();
-  const lower = incoming.toLowerCase();
-  const wantsRestart =
-    lower === 'شروع' ||
-    lower === 'start' ||
-    lower === 'از اول' ||
-    incoming === 'فرم';
-
   const ageValue = resolveAge(incoming, payload);
-  const problemValue = resolveProblem(incoming, payload);
+  const wantsRestart =
+    ['شروع', 'start', 'از اول', 'فرم'].includes(incoming.toLowerCase());
 
-  // After intake: hand off to AI secretary unless user restarts form
-  if (session.step === 'chatting' && !wantsRestart) {
-    return {
+  // User selected age chip
+  if (ageValue) {
+    store.set(senderId, {
       step: 'chatting',
-      handoffToAi: true,
-      age: session.age,
+      age: ageValue,
       problem: session.problem,
       history: session.history || [],
-    };
+    });
+    await send({
+      text: `متشکرم، سن‌تان ثبت شد: ${ageValue}.\nاگر سوال دیگری دارید بفرستید یا برای نوبت بگویید چه زمانی مناسب است.`,
+    });
+    return { step: 'chatting', age: ageValue, savedAge: true };
   }
 
-  if (session.step === 'idle' || session.step === 'chatting' || wantsRestart) {
-    if (ageValue && !wantsRestart && session.step === 'idle') {
-      store.set(senderId, { step: 'awaiting_problem', age: ageValue, history: [] });
-      await send({
-        text: `سن ثبت شد: ${ageValue}\n\nنوع مشکل را انتخاب کنید:`,
-        quick_replies: toQuickReplies(PROBLEM_OPTIONS),
-      });
-      return { step: 'awaiting_problem', age: ageValue };
-    }
-
+  if (wantsRestart) {
     store.set(senderId, {
-      step: 'awaiting_age',
-      history: [],
+      step: 'idle',
       age: undefined,
       problem: undefined,
-    });
-    await send({ text: introText() });
-    await send({
-      text: 'سن شما کدام است؟',
-      quick_replies: toQuickReplies(AGE_OPTIONS),
-    });
-    return { step: 'awaiting_age' };
-  }
-
-  if (session.step === 'awaiting_age') {
-    if (!ageValue) {
-      await send({
-        text: 'لطفاً یکی از گزینه‌های سن را لمس کنید:',
-        quick_replies: toQuickReplies(AGE_OPTIONS),
-      });
-      return { step: 'awaiting_age' };
-    }
-
-    store.set(senderId, { step: 'awaiting_problem', age: ageValue, history: [] });
-    await send({
-      text: `سن ثبت شد: ${ageValue}\n\nنوع مشکل را انتخاب کنید:`,
-      quick_replies: toQuickReplies(PROBLEM_OPTIONS),
-    });
-    return { step: 'awaiting_problem', age: ageValue };
-  }
-
-  if (session.step === 'awaiting_problem') {
-    if (!problemValue) {
-      if (ageValue) {
-        store.set(senderId, {
-          step: 'awaiting_problem',
-          age: ageValue,
-          history: [],
-        });
-      }
-      await send({
-        text: 'لطفاً یکی از گزینه‌های مشکل را لمس کنید:',
-        quick_replies: toQuickReplies(PROBLEM_OPTIONS),
-      });
-      return { step: 'awaiting_problem', age: store.get(senderId).age };
-    }
-
-    const age = session.age;
-    store.set(senderId, {
-      step: 'chatting',
-      age,
-      problem: problemValue,
       history: [],
     });
-
-    await send({
-      text:
-        'ثبت شد.\n\n' +
-        `سن: ${age}\n` +
-        `مشکل: ${problemValue}\n\n` +
-        'من منشی مطب هستم. می‌توانید سوال کوتاه بپرسید یا برای نوبت بگویید چه زمانی مناسب‌تان است.\n' +
-        'برای پر کردن دوباره فرم بنویسید: شروع',
-    });
-    return { step: 'chatting', age, problem: problemValue };
   }
 
-  store.set(senderId, { step: 'awaiting_age', history: [] });
-  await send({ text: introText() });
-  await send({
-    text: 'سن شما کدام است؟',
-    quick_replies: toQuickReplies(AGE_OPTIONS),
+  const current = store.get(senderId);
+  const askAge = !current.age;
+
+  const ai = await askAi({
+    text: incoming,
+    age: current.age,
+    problem: current.problem,
+    askAge,
+    history: current.history || [],
   });
-  return { step: 'awaiting_age' };
+
+  store.set(senderId, {
+    step: 'chatting',
+    age: current.age,
+    problem: ai.problem || current.problem,
+    history: current.history || [],
+  });
+  store.appendHistory(senderId, 'user', incoming);
+  store.appendHistory(senderId, 'assistant', ai.text);
+
+  if (askAge) {
+    await send({
+      text: ai.text,
+      quick_replies: toQuickReplies(AGE_OPTIONS),
+    });
+  } else {
+    await send({ text: ai.text });
+  }
+
+  return {
+    step: 'chatting',
+    age: current.age,
+    problem: ai.problem || current.problem,
+    aiSource: ai.source,
+    askedAge: askAge,
+  };
 }
 
 module.exports = {
   IntakeFormStore,
-  handleIntakeForm,
+  handleConversation,
   resolveAge,
-  resolveProblem,
   AGE_OPTIONS,
-  PROBLEM_OPTIONS,
   toQuickReplies,
-  introText,
 };

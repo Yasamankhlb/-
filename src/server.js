@@ -10,7 +10,7 @@ const {
   fetchMessageByMid,
   isInstagramUserToken,
 } = require('./instagram');
-const { IntakeFormStore, handleIntakeForm } = require('./intakeForm');
+const { IntakeFormStore, handleConversation } = require('./intakeForm');
 const { secretaryReply } = require('./secretary');
 
 const {
@@ -43,9 +43,7 @@ app.get('/', (_req, res) => {
     ? 'instagram-login'
     : 'facebook-page';
   const ai = process.env.OPENAI_API_KEY ? 'ai-on' : 'ai-fallback';
-  res
-    .type('text')
-    .send(`Instagram medical-secretary bot (${mode}, ${ai}).`);
+  res.type('text').send(`Instagram medical-secretary bot (${mode}, ${ai}).`);
 });
 
 app.get('/webhook', (req, res) => {
@@ -57,11 +55,6 @@ app.get('/webhook', (req, res) => {
     console.log('Webhook verified');
     return res.status(200).send(challenge);
   }
-
-  console.warn('Webhook verification failed', {
-    mode,
-    tokenMatch: token === VERIFY_TOKEN,
-  });
   return res.sendStatus(403);
 });
 
@@ -80,13 +73,7 @@ app.post('/webhook', async (req, res) => {
   res.sendStatus(200);
 
   try {
-    console.log(
-      'Webhook POST received',
-      JSON.stringify({
-        object: req.body?.object,
-        entryCount: Array.isArray(req.body?.entry) ? req.body.entry.length : 0,
-      })
-    );
+    console.log('Webhook POST received', JSON.stringify({ object: req.body?.object }));
     console.log('Webhook body:', JSON.stringify(req.body));
 
     const skipVerify = SKIP_SIGNATURE_VERIFY === 'true';
@@ -99,10 +86,7 @@ app.post('/webhook', async (req, res) => {
     }
 
     const objectType = req.body?.object;
-    if (objectType !== 'instagram' && objectType !== 'page') {
-      console.warn('Ignoring webhook object type:', objectType);
-      return;
-    }
+    if (objectType !== 'instagram' && objectType !== 'page') return;
 
     const messages = extractInboundMessages(req.body);
     for (const msg of messages) {
@@ -130,11 +114,7 @@ app.post('/webhook', async (req, res) => {
         }
       }
 
-      if (!senderId) {
-        console.warn('No senderId after lookup, skip');
-        continue;
-      }
-
+      if (!senderId) continue;
       if (
         senderId === IG_BUSINESS_ID ||
         senderId === IG_USER_ID ||
@@ -146,35 +126,23 @@ app.post('/webhook', async (req, res) => {
 
       console.log('Inbound DM', {
         from: senderId,
-        text: text?.slice(0, 80) || '(non-text)',
+        text: text?.slice(0, 100) || '(non-text)',
         payload,
       });
 
       try {
-        const result = await handleIntakeForm({
+        const result = await handleConversation({
           senderId,
           text,
           payload,
           store: formStore,
           send: (message) =>
             replyText(senderId, message.text, message.quick_replies),
+          askAi: (args) => secretaryReply(args),
         });
-        console.log('Form step →', result);
-
-        if (result?.handoffToAi) {
-          const ai = await secretaryReply({
-            text,
-            age: result.age,
-            problem: result.problem,
-            history: result.history || [],
-          });
-          formStore.appendHistory(senderId, 'user', text);
-          formStore.appendHistory(senderId, 'assistant', ai.text);
-          await replyText(senderId, ai.text);
-          console.log('Secretary replied via', ai.source);
-        }
+        console.log('Conversation →', result);
       } catch (err) {
-        console.error('Failed form/AI reply:', err.message);
+        console.error('Failed reply:', err.message);
       }
     }
   } catch (err) {
@@ -183,22 +151,11 @@ app.post('/webhook', async (req, res) => {
 });
 
 function assertConfig() {
-  const missing = [];
-  if (!VERIFY_TOKEN) missing.push('VERIFY_TOKEN');
-  if (!ACCESS_TOKEN) missing.push('INSTAGRAM_ACCESS_TOKEN or PAGE_ACCESS_TOKEN');
-  if (!META_APP_SECRET && SKIP_SIGNATURE_VERIFY !== 'true') {
-    missing.push('META_APP_SECRET');
-  }
-  if (missing.length) console.warn('Missing env vars:', missing.join(', '));
+  if (!ACCESS_TOKEN) console.warn('Missing PAGE/INSTAGRAM access token');
   if (!process.env.OPENAI_API_KEY) {
-    console.warn(
-      'OPENAI_API_KEY missing — secretary uses safe fallback replies until you add a key'
-    );
+    console.warn('OPENAI_API_KEY missing — using smart fallback secretary');
   } else {
-    console.log(
-      'Secretary AI enabled',
-      process.env.OPENAI_MODEL || 'gpt-4o-mini'
-    );
+    console.log('Secretary AI enabled:', process.env.OPENAI_MODEL || 'gpt-4o-mini');
   }
 }
 
@@ -207,7 +164,7 @@ assertConfig();
 if (require.main === module) {
   app.listen(Number(PORT), () => {
     console.log(`Listening on http://0.0.0.0:${PORT}`);
-    console.log('Flow: age → problem → AI medical secretary chat');
+    console.log('Flow: AI answer first → soft ask age chips if missing');
   });
 }
 

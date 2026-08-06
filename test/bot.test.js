@@ -10,11 +10,14 @@ const { verifySignature } = require('../src/verifySignature');
 const { extractInboundMessages } = require('../src/instagram');
 const {
   IntakeFormStore,
-  handleIntakeForm,
+  handleConversation,
   resolveAge,
-  resolveProblem,
 } = require('../src/intakeForm');
-const { fallbackSecretaryReply, secretaryReply } = require('../src/secretary');
+const {
+  fallbackSecretaryReply,
+  secretaryReply,
+  detectProblemFromText,
+} = require('../src/secretary');
 
 describe('verifySignature', () => {
   it('accepts valid signature', () => {
@@ -37,66 +40,92 @@ describe('extractInboundMessages', () => {
               sender: { id: 'U1' },
               message: {
                 mid: 'm',
-                text: 'زانو',
-                quick_reply: { payload: 'PROBLEM_KNEE' },
+                text: '۳۰ تا ۴۵',
+                quick_reply: { payload: 'AGE_30_45' },
               },
             },
           ],
         },
       ],
     };
-    assert.equal(extractInboundMessages(body)[0].payload, 'PROBLEM_KNEE');
+    assert.equal(extractInboundMessages(body)[0].payload, 'AGE_30_45');
   });
 });
 
-describe('intake + secretary', () => {
-  it('resolves options', () => {
+describe('AI-first conversation', () => {
+  it('resolves age options', () => {
     assert.equal(resolveAge('۴۵ تا ۶۰', null), '۴۵ تا ۶۰');
-    assert.equal(resolveProblem('دست', null), 'دست');
+    assert.equal(resolveAge('', 'AGE_20_30'), '۲۰ تا ۳۰');
   });
 
-  it('completes form then hands off to AI chat', async () => {
+  it('detects pelvic tilt from text', () => {
+    assert.equal(detectProblemFromText('تینت قد و لگن'), 'لگن');
+  });
+
+  it('answers first then soft-asks age with chips', async () => {
     const tmp = path.join(os.tmpdir(), `sess-${Date.now()}.json`);
     const store = new IntakeFormStore(tmp);
     const sent = [];
     const send = async (m) => sent.push(m);
 
-    await handleIntakeForm({ senderId: 'u1', text: 'سلام', store, send });
-    await handleIntakeForm({
+    const first = await handleConversation({
+      senderId: 'u1',
+      text: 'MRI لگن نرمال است ولی تیلت دارم',
+      store,
+      send,
+      askAi: async ({ text, askAge }) => ({
+        text:
+          'پاسخ منشی درباره ' +
+          text.slice(0, 10) +
+          (askAge ? '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.' : ''),
+        source: 'test',
+        problem: 'لگن',
+      }),
+    });
+
+    assert.equal(first.askedAge, true);
+    assert.equal(first.problem, 'لگن');
+    assert.equal(sent.length, 1);
+    assert.ok(Array.isArray(sent[0].quick_replies));
+    assert.match(sent[0].text, /برای راهنمایی بهتر سن‌تون رو بگید/);
+
+    const agePick = await handleConversation({
       senderId: 'u1',
       text: '۳۰ تا ۴۵',
       payload: 'AGE_30_45',
       store,
       send,
+      askAi: async () => ({ text: 'should not run', source: 'test' }),
     });
-    const done = await handleIntakeForm({
-      senderId: 'u1',
-      text: 'زانو',
-      payload: 'PROBLEM_KNEE',
-      store,
-      send,
-    });
-    assert.equal(done.step, 'chatting');
+    assert.equal(agePick.savedAge, true);
+    assert.equal(agePick.age, '۳۰ تا ۴۵');
+    assert.match(sent.at(-1).text, /ثبت شد/);
 
-    const chat = await handleIntakeForm({
+    const follow = await handleConversation({
       senderId: 'u1',
-      text: 'درد دارم وقتی راه می‌روم',
+      text: 'نوبت می‌خوام',
       store,
       send,
+      askAi: async ({ askAge, age }) => ({
+        text: askAge ? 'should not ask age' : `باشه سن ${age}`,
+        source: 'test',
+        problem: 'لگن',
+      }),
     });
-    assert.equal(chat.handoffToAi, true);
-    assert.equal(chat.problem, 'زانو');
+    assert.equal(follow.askedAge, false);
+    assert.equal(sent.at(-1).quick_replies, undefined);
+    assert.match(sent.at(-1).text, /۳۰ تا ۴۵/);
 
     fs.unlinkSync(tmp);
   });
 
-  it('fallback secretary stays short and safe', () => {
+  it('fallback secretary answers MRI tilt then asks age', () => {
     const text = fallbackSecretaryReply({
-      age: '۳۰ تا ۴۵',
-      problem: 'زانو',
-      text: 'درد و تورم دارم',
+      text: 'ام آر آی لگن نرمال ولی تینت قد دارم',
+      askAge: true,
     });
-    assert.match(text, /زانو|نوبت|ویزیت/);
+    assert.match(text, /MRI|تیلت|لگن/);
+    assert.match(text, /برای راهنمایی بهتر سن‌تون رو بگید/);
   });
 
   it('secretaryReply uses fallback without API key', async () => {
