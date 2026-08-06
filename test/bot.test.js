@@ -17,6 +17,7 @@ const {
   fallbackSecretaryReply,
   secretaryReply,
   detectProblemFromText,
+  detectTriage,
 } = require('../src/secretary');
 
 describe('verifySignature', () => {
@@ -132,15 +133,38 @@ describe('AI-first conversation', () => {
   });
 
   it('fallback answers pill history from current content not old MRI', () => {
+    const userText =
+      'من ۴ دوره قرص چاقی مگابیسیک مصرف کردم گین آپ خوردم پاهام ترک خورد صبح نتونستم تکون بدم سیاتیک گفتن بنظرتون از قرصا هست؟';
     const text = fallbackSecretaryReply({
       age: '۴۵ تا ۶۰',
       problem: 'لگن',
-      text:
-        'من ۴ دوره قرص چاقی مگابیسیک مصرف کردم گین آپ خوردم پاهام ترک خورد صبح نتونستم تکون بدم سیاتیک گفتن بنظرتون از قرصا هست؟',
+      text: userText,
       askAge: false,
     });
     assert.match(text, /قرص|گین|دایرکت/);
     assert.doesNotMatch(text, /MRI لگن نرمال/);
+    assert.match(text, /ویزیت حضوری|کاندید/);
+    assert.equal(detectTriage(userText), 'surgery');
+  });
+
+  it('triage CTAs: surgery / physio / mild online', () => {
+    assert.equal(
+      detectTriage('صبح نتونستم تکون بدم درد لگن شدید'),
+      'surgery'
+    );
+    const physio = fallbackSecretaryReply({
+      text: 'تیلت لگن دارم و درد متوسط',
+      askAge: false,
+    });
+    assert.match(physio, /فیزیوتراپی|تزریق|حضوری/);
+    assert.equal(detectTriage('تیلت لگن دارم و درد متوسط'), 'injection_physio');
+
+    const mild = fallbackSecretaryReply({
+      text: 'فقط گاهی کمی سفتی دارم چیز خاصی نیست',
+      askAge: false,
+    });
+    assert.match(mild, /ویزیت آنلاین|آنلاین/);
+    assert.equal(detectTriage('فقط گاهی کمی سفتی دارم چیز خاصی نیست'), 'mild');
   });
 
   it('secretaryReply uses fallback without API key', async () => {

@@ -4,24 +4,43 @@
  * Doctor's secretary AI for short Instagram DM guidance.
  * Uses OpenAI-compatible Chat Completions when OPENAI_API_KEY is set.
  * Without a key, replies from the current message content (smart fallback).
+ *
+ * Every medical reply must end with a visit CTA by triage:
+ * - surgery candidate → encourage in-person visit
+ * - injection / physiotherapy → encourage in-person visit
+ * - mild / low-urgency → guidance + online visit
  */
+
+const CTA = {
+  surgery:
+    'با این شرح، ممکن است کاندید ارزیابی تخصصی یا حتی مسیر عمل باشید؛ تشخیص نهایی فقط با معاینه است. پیشنهاد می‌کنم حتماً ویزیت حضوری بگیرید تا مسیر درمان دقیق مشخص شود. بفرمایید چه روزی برای نوبت حضوری مناسب است.',
+  injection_physio:
+    'احتمالاً مسیرهایی مثل فیزیوتراپی یا در صورت نیاز تزریق بعد از معاینه مطرح می‌شود. برای انتخاب درست، ویزیت حضوری خیلی کمک‌کننده است. اگر بخواهید همین الان نوبت حضوری هماهنگ می‌کنم.',
+  mild:
+    'با این توضیحات فعلاً به نظر می‌رسد مورد اورژانسی/سنگین نباشد. چند نکته مراقبتی را رعایت کنید و برای اطمینان ویزیت آنلاین بگیرید تا راهنمایی دقیق‌تر شود. اگر مایلید نوبت آنلاین براتون هماهنگ کنم.',
+  emergency:
+    'این مورد را ساده نگیرید؛ سریع‌تر ویزیت حضوری یا اورژانس را پیگیری کنید. اگر خواستید برای نزدیک‌ترین نوبت حضوری کمکتان می‌کنم.',
+};
 
 const SYSTEM_PROMPT = `تو منشی هوشمند یک مطب مرتبط با مشکلات اسکلتی-عضلانی (لگن، زانو، دست، سیاتیک) هستی و در دایرکت اینستاگرام پاسخ می‌دهی.
 
 هدف:
-1) فقط به همین پیام فعلی کاربر جواب بده؛ از روی محتوای همین متن
-2) جواب قبلی را تکرار نکن مگر اینکه کاربر همان موضوع را ادامه دهد
+1) فقط به همین پیام فعلی کاربر جواب بده
+2) جواب قبلی را تکرار نکن مگر ادامه همان موضوع باشد
 3) مثل منشی حرفه‌ای باش؛ نه پزشک تشخیص‌دهنده
+4) هر پاسخ پزشکی باید تهش با ترغیب به ویزیت مناسب تمام شود
+
+تریاژ ته پاسخ (اجباری):
+- اگر احتمال کاندید عمل / درد خیلی شدید / حمله‌های ناتوان‌کننده / محدودیت جدی حرکت: ترغیب قوی به «ویزیت حضوری» و اشاره کن ممکن است کاندید ارزیابی تخصصی/عمل باشد (بدون قطعی گفتن)
+- اگر بیشتر به مسیر فیزیوتراپی یا تزریق می‌خورد (درد متوسط، تیلت، سیاتیک خفیف تا متوسط، التهاب): ترغیب به «ویزیت حضوری» برای مشخص شدن فیزیوتراپی/تزریق
+- اگر مورد خفیف/غیرجدی به نظر می‌رسد: راهنمایی کوتاه مراقبتی + پیشنهاد «ویزیت آنلاین»
+- اگر علائم خطرناک: اورژانس/ویزیت فوری حضوری
 
 قواعد:
-- فارسی روان، گرم، کوتاه (۳ تا ۶ جمله)
-- اول همدلی + پاسخ کاربردی متناسب با همین پیام
+- فارسی روان، گرم، کوتاه (۳ تا ۶ جمله + جمله پایانی ویزیت)
 - تشخیص قطعی و تجویز دارو نده
-- اگر علائم خطرناک بود، فوری به پزشک/اورژانس ارجاع بده
-- اگر MRI نرمال است ولی علامت دارد، بگو نرمال بودن تصویر الزاماً نبود مشکل عملکردی نیست
-- اگر درباره قرص چاقی / مکمل و ارتباط با درد یا ضعف پرسید، بگو قطعی نمی‌شود در دایرکت گفت؛ ولی سابقه درد شدید/بی‌حرکتی نیاز به ارزیابی حضوری دارد و مصرف خودسرانه را توصیه نکن
 - اموجی زیاد نگذار
-- اگر سن را نمی‌دانی و از تو خواسته شد بپرسی، ته پیام بگو: «برای راهنمایی بهتر سن‌تون رو بگید.»`;
+- اگر سن را نمی‌دانی و باید بپرسی، بعد از CTA ویزیت بگو: «برای راهنمایی بهتر سن‌تون رو بگید.»`;
 
 function buildUserContext({ age, problem, text, askAge }) {
   return (
@@ -29,7 +48,7 @@ function buildUserContext({ age, problem, text, askAge }) {
     `- سن: ${age || 'نامشخص'}\n` +
     `- ناحیه مشکل (اگر مشخص): ${problem || 'نامشخص'}\n` +
     `- باید ته پاسخ سن بپرسی؟ ${askAge ? 'بله، خیلی کوتاه' : 'خیر'}\n\n` +
-    `مهم: فقط به پیام فعلی جواب بده، نه تکرار پاسخ‌های قبلی.\n\n` +
+    `مهم: فقط به پیام فعلی جواب بده و حتماً با CTA ویزیت مناسب تمام کن.\n\n` +
     `پیام فعلی کاربر:\n${text}`
   );
 }
@@ -45,8 +64,76 @@ function detectProblemFromText(text) {
   return null;
 }
 
+/**
+ * @returns {'emergency'|'surgery'|'injection_physio'|'mild'|'appointment'|'greeting'}
+ */
+function detectTriage(text) {
+  const t = String(text || '');
+
+  if (/^(سلام|درود|صبح بخیر|وقت بخیر|خوبی)[\s!.]*$/i.test(t.trim())) {
+    return 'greeting';
+  }
+  if (/نوبت|وقت\s*ملاقات|ویزیت|ساعت\s*کاری|هماهنگ/.test(t)) {
+    return 'appointment';
+  }
+  if (
+    /اورژانس|بی.?حسی\s*پیشرونده|تب\s*بالا|شکست|تصادف|خونریزی|نمی.?تونم\s*راه/.test(
+      t
+    )
+  ) {
+    return 'emergency';
+  }
+
+  // Likely surgery / serious evaluation candidate
+  if (
+    /کاندید\s*عمل|نیاز\s*به\s*عمل|جراحی|عمل\s*کنم/.test(t) ||
+    ((/نتونستم|نمی.?تونم|نمتونستم|تکون|بی.?حرکت|قفل|گریه میکردم|۲۰\s*روز|خابیدم|خوابیدم/.test(
+      t
+    ) &&
+      /درد|لگن|پا|سیاتیک|روماتیسم/.test(t)) ||
+      /قرص\s*چاقی|مگابیسیک|گین\s*آپ|گیناپ|از\s*قرص/.test(t))
+  ) {
+    return 'surgery';
+  }
+
+  // Injection / physiotherapy path
+  if (
+    /تزریق|فیزیوتراپی|فیزیو|سیاتیک|روماتیسم|تیلت|تینت|التهاب|تورم|گزگز|تیر\s*میکش|درد/.test(
+      t
+    ) ||
+    (/ام\s*آر\s*آی|mri/i.test(t) && /لگن|hip|تیلت|تینت/i.test(t))
+  ) {
+    return 'injection_physio';
+  }
+
+  return 'mild';
+}
+
 function ageHint(age) {
   return age ? ` با توجه به سن حدودی ${age}،` : '';
+}
+
+function withVisitCta(core, triage, { askAge = false } = {}) {
+  let text = String(core || '').trim();
+  const cta = CTA[triage];
+  if (cta && !/ویزیت\s*(حضوری|آنلاین)|نوبت\s*(حضوری|آنلاین)/.test(text)) {
+    text += `\n\n${cta}`;
+  } else if (cta && triage === 'surgery' && !/کاندید|عمل/.test(text)) {
+    text += `\n\n${cta}`;
+  } else if (cta && triage === 'mild' && !/آنلاین/.test(text)) {
+    text += `\n\n${cta}`;
+  } else if (
+    cta &&
+    triage === 'injection_physio' &&
+    !/فیزیوتراپی|تزریق|حضوری/.test(text)
+  ) {
+    text += `\n\n${cta}`;
+  }
+
+  if (askAge) {
+    text += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
+  }
+  return text;
 }
 
 /**
@@ -55,91 +142,83 @@ function ageHint(age) {
 function fallbackSecretaryReply({ age, problem, text, askAge }) {
   const t = String(text || '');
   const area = detectProblemFromText(t) || problem || 'ناحیه موردنظر';
+  const triage = detectTriage(t);
 
   let core;
 
-  // Emergency / severe acute
-  if (
-    /اورژانس|بی.?حسی\s*پیشرونده|تب\s*بالا|شکست|تصادف|خونریزی|نمی.?تونم\s*راه/.test(
-      t
-    )
-  ) {
+  if (triage === 'greeting') {
     core =
-      'با توجه به شدت علائمی که گفتید، بهتر است سریع‌تر حضوری یا اورژانس بررسی شوید. من منشی هستم و در دایرکت تشخیص پزشکی نمی‌دهم.';
+      'سلام، وقت شما بخیر. من منشی مطب هستم؛ بفرمایید درباره لگن، زانو، دست یا نوبت چه کمکی ازم برمیاد.';
+    if (askAge) core += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
+    return core;
   }
 
-  // Weight-gain pills / supplements linked to pain episode
-  else if (
+  if (triage === 'appointment') {
+    core =
+      'حتماً کمکتون می‌کنم. بفرمایید نوبت حضوری می‌خواهید یا آنلاین، و چه روز/ساعتی مناسب‌تر است.';
+    if (askAge) core += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
+    return core;
+  }
+
+  if (triage === 'emergency') {
+    core =
+      'با توجه به شدت علائمی که گفتید، بهتر است سریع‌تر حضوری یا اورژانس بررسی شوید. من منشی هستم و در دایرکت تشخیص پزشکی نمی‌دهم.';
+    return withVisitCta(core, 'emergency', { askAge });
+  }
+
+  if (
     /قرص\s*چاقی|مگابیسیک|گین\s*آپ|گیناپ|مکمل|دوره\s*قرص|از\s*قرص/.test(t)
   ) {
     core =
-      'پیام‌تون را کامل خواندم. درباره اینکه آیا آن دوره‌های قرص چاقی/گین‌آپ باعث این حمله‌های شدید درد و بی‌حرکتی شده، در دایرکت نمی‌شود قطعی گفت؛ خیلی از این فراورده‌ها هم استاندارد دارویی شفاف ندارند.' +
+      'پیام‌تون را کامل خواندم. اینکه آیا آن دوره‌های قرص چاقی/گین‌آپ باعث این حمله‌های شدید شده، در دایرکت قطعی نیست؛ خیلی از این فراورده‌ها استاندارد شفاف ندارند.' +
       ageHint(age) +
-      ' چیزی که مهم است همان اپیزودهایی است که صبح نمی‌توانستید حرکت کنید و درد از لگن/پا بوده — این را باید پزشک حضوری (ترجیحاً با پرونده عکس و آزمایش‌های قبلی) ببیند. فعلاً مصرف خودسرانه آن قرص‌ها را تکرار نکنید و اگر دوباره ضعف یا قفل‌شدگی آمد سریع‌تر مراجعه کنید. اگر بخواهید نوبت حضوری هماهنگ می‌کنم.';
+      ' همان اپیزودهایی که صبح نمی‌توانستید حرکت کنید مهم است و نباید ساده گرفته شود. فعلاً مصرف خودسرانه را تکرار نکنید.';
+    return withVisitCta(core, 'surgery', { askAge });
   }
 
-  // Sudden morning immobility / can't move
-  else if (
+  if (
     /نتونستم|نمی.?تونم|نمتونستم|تکون|بی.?حرکت|قفل|گریه میکردم|۲۰\s*روز|خابیدم|خوابیدم/.test(
       t
     ) &&
     /درد|لگن|پا|سیاتیک|روماتیسم/.test(t)
   ) {
     core =
-      'این توضیح خیلی مهم است: حمله درد شدید با ناتوانی در حرکت/چرخش را نباید ساده گرفت، حتی اگر سونو یا آزمایش نرمال بوده.' +
+      'حمله درد شدید با ناتوانی در حرکت/چرخش را نباید ساده گرفت، حتی اگر سونو یا آزمایش نرمال بوده.' +
       ageHint(age) +
-      ' نرمال بودن بعضی تصویربرداری‌ها ردکننده سیاتیک یا مشکلات مکانیکی/عضلانی نیست. فعلاً از بلند کردن سنگین و حرکات تشدیدکننده درد پرهیز کنید و برای ارزیابی تخصصی حضوری اقدام کنید؛ اگر بخواهید نوبت می‌گذارم.';
+      ' نرمال بودن بعضی تصویرها ردکننده سیاتیک یا مشکل مکانیکی نیست. فعلاً از بلند کردن سنگین و حرکات تشدیدکننده پرهیز کنید.';
+    return withVisitCta(core, 'surgery', { askAge });
   }
 
-  // Sciatica / rheumatism mentions
-  else if (/سیاتیک|روماتیسم|sciatica/i.test(t)) {
+  if (/سیاتیک|روماتیسم|sciatica/i.test(t)) {
     core =
-      'متوجه شدم قبلاً سیاتیک/روماتیسم مطرح شده. تشخیص نهایی در دایرکت ممکن نیست؛' +
+      'متوجه شدم سیاتیک/روماتیسم مطرح شده.' +
       ageHint(age) +
-      ' ولی اگر درد تیرکشنده به پا، گزگز، یا محدودیت حرکت دارید، پیگیری حضوری لازم است. بگویید الان درد روزانه است یا گاه‌به‌گاه، تا برای نوبت راهنمایی‌تان کنم.';
+      ' اگر درد تیرکشنده به پا، گزگز یا محدودیت حرکت دارید، بهتر است مسیر درمان (فیزیوتراپی یا در صورت نیاز تزریق) بعد از معاینه مشخص شود.';
+    return withVisitCta(core, 'injection_physio', { askAge });
   }
 
-  // MRI + tilt specifically (not bare "لگن")
-  else if (
+  if (
     (/ام\s*آر\s*آی|mri/i.test(t) && /لگن|hip|تیلت|تینت/i.test(t)) ||
     /تیلت|تینت|pelvic\s*tilt/i.test(t)
   ) {
     core =
-      'سلام، وقت شما بخیر. اینکه MRI لگن نرمال/تراز بوده خبر خوبی است، اما باز هم ممکن است تیلت یا الگوی عضلانی-مکانیکی در تصویر ساده دیده نشود. فعلاً از نشستن خیلی طولانی و حرکت‌های تشدیدکننده کم کنید و اگر درد یا محدودیت دارید، ارزیابی حضوری کمک‌کننده است.';
+      'سلام، وقت شما بخیر. اینکه MRI لگن نرمال/تراز بوده خبر خوبی است، اما تیلت یا الگوی عضلانی-مکانیکی ممکن است در تصویر ساده دیده نشود. فعلاً از نشستن خیلی طولانی و حرکت‌های تشدیدکننده کم کنید.';
+    return withVisitCta(core, 'injection_physio', { askAge });
   }
 
-  // Appointment
-  else if (/نوبت|وقت\s*ملاقات|ویزیت|ساعت\s*کاری|هماهنگ/.test(t)) {
-    core =
-      'حتماً برای هماهنگی نوبت کمکتون می‌کنم. بفرمایید چه روز و بازه ساعتی برای‌تان مناسب‌تر است.';
-  }
-
-  // Generic pain in a body area
-  else if (/درد|تورم|التهاب|گزگز|تیر\s*میکش/.test(t)) {
+  if (/درد|تورم|التهاب|گزگز|تیر\s*میکش/.test(t)) {
     core =
       `متوجه ناراحتی ${area} شدم.` +
       ageHint(age) +
-      ' فعلاً از فشار و حرکت دردناک پرهیز کنید. اگر درد شدید، ناگهانی یا روبه‌بدتر شدن است، ویزیت حضوری لازم است. اگر بخواهید نوبت را هماهنگ می‌کنم.';
+      ' فعلاً از فشار و حرکت دردناک پرهیز کنید.';
+    return withVisitCta(core, 'injection_physio', { askAge });
   }
 
-  // Greeting only
-  else if (/^(سلام|درود|صبح بخیر|وقت بخیر|خوبی)[\s!.]*$/i.test(t.trim())) {
-    core =
-      'سلام، وقت شما بخیر. من منشی مطب هستم؛ بفرمایید درباره لگن، زانو، دست یا نوبت چه کمکی ازم برمیاد.';
-  }
-
-  // Default: acknowledge THIS content, don't invent MRI story
-  else {
-    core =
-      'پیام‌تون را خواندم. برای راهنمایی دقیق‌تر بگویید الان اصلی‌ترین مشکلتان درد است، محدودیت حرکت، یا هماهنگی نوبت.' +
-      ageHint(age) +
-      ` اگر مربوط به ${area} است همان را کوتاه توضیح دهید تا کمکتان کنم.`;
-  }
-
-  if (askAge) {
-    core += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
-  }
-  return core;
+  core =
+    'پیام‌تون را خواندم.' +
+    ageHint(age) +
+    ` اگر ${area} فقط گاه‌گاهی اذیت می‌کند، مراقبت ساده و پیگیری سبک کافی است؛ اگر درد یا محدودیت بیشتر شد بگویید.`;
+  return withVisitCta(core, 'mild', { askAge });
 }
 
 async function secretaryReply({
@@ -153,8 +232,8 @@ async function secretaryReply({
   model = process.env.OPENAI_MODEL || 'gpt-4o-mini',
   fetchImpl = fetch,
 }) {
-  // Prefer problem inferred from THIS message; fall back to stored only if none.
   const inferredProblem = detectProblemFromText(text) || problem || null;
+  const triage = detectTriage(text);
 
   if (!apiKey) {
     return {
@@ -166,6 +245,7 @@ async function secretaryReply({
       }),
       source: 'fallback',
       problem: inferredProblem,
+      triage,
     };
   }
 
@@ -193,7 +273,7 @@ async function secretaryReply({
     body: JSON.stringify({
       model,
       temperature: 0.4,
-      max_tokens: 360,
+      max_tokens: 400,
       messages,
     }),
   });
@@ -210,21 +290,28 @@ async function secretaryReply({
       }),
       source: 'fallback_error',
       problem: inferredProblem,
+      triage,
     };
   }
 
-  const content = payload?.choices?.[0]?.message?.content?.trim();
+  let content = payload?.choices?.[0]?.message?.content?.trim();
+  if (content && !['greeting', 'appointment'].includes(triage)) {
+    content = withVisitCta(content, triage, { askAge: false });
+    if (askAge) content += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
+  } else if (!content) {
+    content = fallbackSecretaryReply({
+      age,
+      problem: inferredProblem,
+      text,
+      askAge,
+    });
+  }
+
   return {
-    text:
-      content ||
-      fallbackSecretaryReply({
-        age,
-        problem: inferredProblem,
-        text,
-        askAge,
-      }),
-    source: content ? 'ai' : 'fallback_empty',
+    text: content,
+    source: payload?.choices?.[0]?.message?.content ? 'ai' : 'fallback_empty',
     problem: inferredProblem,
+    triage,
   };
 }
 
@@ -232,5 +319,8 @@ module.exports = {
   secretaryReply,
   fallbackSecretaryReply,
   detectProblemFromText,
+  detectTriage,
+  withVisitCta,
+  CTA,
   SYSTEM_PROMPT,
 };
