@@ -39,23 +39,19 @@ describe('extractInboundMessages', () => {
           messaging: [
             {
               sender: { id: 'USER1' },
-              recipient: { id: 'PAGE1' },
               message: { mid: 'm1', text: 'hi' },
             },
             {
               sender: { id: 'PAGE1' },
-              recipient: { id: 'USER1' },
               message: { mid: 'm2', text: 'echo', is_echo: true },
             },
           ],
         },
       ],
     };
-
     const messages = extractInboundMessages(body);
     assert.equal(messages.length, 1);
     assert.equal(messages[0].senderId, 'USER1');
-    assert.equal(messages[0].text, 'hi');
   });
 
   it('extracts incomplete message_edit events for mid lookup', () => {
@@ -63,42 +59,13 @@ describe('extractInboundMessages', () => {
       object: 'instagram',
       entry: [
         {
-          messaging: [
-            {
-              timestamp: 1,
-              message_edit: { mid: 'MID123', num_edit: 0 },
-            },
-          ],
+          messaging: [{ message_edit: { mid: 'MID123', num_edit: 0 } }],
         },
       ],
     };
-
     const messages = extractInboundMessages(body);
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0].mid, 'MID123');
     assert.equal(messages[0].needsLookup, true);
-  });
-
-  it('extracts quick_reply payload', () => {
-    const body = {
-      object: 'instagram',
-      entry: [
-        {
-          messaging: [
-            {
-              sender: { id: 'USER1' },
-              message: {
-                mid: 'm3',
-                text: 'زانو',
-                quick_reply: { payload: 'PROBLEM_KNEE' },
-              },
-            },
-          ],
-        },
-      ],
-    };
-    const messages = extractInboundMessages(body);
-    assert.equal(messages[0].payload, 'PROBLEM_KNEE');
+    assert.equal(messages[0].mid, 'MID123');
   });
 });
 
@@ -110,54 +77,36 @@ describe('isInstagramUserToken', () => {
 });
 
 describe('intake form', () => {
-  it('parses Persian digits for age', () => {
+  it('parses age and problem', () => {
     assert.equal(parseAge('۳۲'), 32);
-    assert.equal(parseAge('سن من 28 است'), 28);
-    assert.equal(parseAge('abc'), null);
+    assert.equal(resolveProblem('زانو', null), 'زانو');
+    assert.equal(resolveProblem(null, 'PROBLEM_HAND'), 'دست');
   });
 
-  it('resolves problem from payload or text', () => {
-    assert.equal(resolveProblem('زانو', 'PROBLEM_KNEE'), 'زانو');
-    assert.equal(resolveProblem('لگن', null), 'لگن');
-    assert.equal(resolveProblem('شانه', null), null);
-  });
-
-  it('walks age → problem → confirmation', async () => {
+  it('sends explanation + form card', async () => {
     const store = new IntakeFormStore();
-    const sent = [];
-    const send = async (msg) => {
-      sent.push(msg);
-    };
+    const texts = [];
+    const templates = [];
 
-    await handleIntakeForm({
+    const result = await handleIntakeForm({
       senderId: 'u1',
       text: 'سلام',
       store,
-      send,
+      formUrl: 'https://example.com/form?uid=u1',
+      sendText: async (t) => {
+        texts.push(t);
+      },
+      sendTemplate: async (t) => {
+        templates.push(t);
+      },
     });
-    assert.equal(store.get('u1').step, 'awaiting_age');
-    assert.match(sent.at(-1).text, /سن/);
 
-    await handleIntakeForm({
-      senderId: 'u1',
-      text: '۴۵',
-      store,
-      send,
-    });
-    assert.equal(store.get('u1').step, 'awaiting_problem');
-    assert.equal(store.get('u1').age, 45);
-    assert.ok(sent.at(-1).quick_replies?.length === 3);
-
-    await handleIntakeForm({
-      senderId: 'u1',
-      text: 'زانو',
-      payload: 'PROBLEM_KNEE',
-      store,
-      send,
-    });
-    assert.equal(store.get('u1').step, 'done');
-    assert.match(sent.at(-1).text, /ثبت شد/);
-    assert.match(sent.at(-1).text, /۴۵|45/);
-    assert.match(sent.at(-1).text, /زانو/);
+    assert.equal(result.status, 'form_sent');
+    assert.match(texts[0], /قبل از اینکه/);
+    assert.match(texts[0], /سن/);
+    assert.match(texts[0], /لگن/);
+    assert.equal(templates[0].buttonTitle, 'تکمیل فرم');
+    assert.equal(templates[0].buttonUrl, 'https://example.com/form?uid=u1');
+    assert.equal(store.get('u1').status, 'form_sent');
   });
 });

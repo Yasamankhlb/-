@@ -100,6 +100,52 @@ async function sendTextMessage({
 }
 
 /**
+ * Send an Instagram generic template card with a URL button.
+ */
+async function sendGenericTemplate({
+  accessToken,
+  recipientId,
+  title,
+  subtitle,
+  buttonTitle,
+  buttonUrl,
+  imageUrl,
+  apiVersion = 'v21.0',
+  igUserId = 'me',
+  fetchImpl = fetch,
+}) {
+  const element = {
+    title,
+    subtitle,
+    buttons: [
+      {
+        type: 'web_url',
+        url: buttonUrl,
+        title: buttonTitle,
+      },
+    ],
+  };
+  if (imageUrl) element.image_url = imageUrl;
+
+  return sendMessage({
+    accessToken,
+    recipientId,
+    message: {
+      attachment: {
+        type: 'template',
+        payload: {
+          template_type: 'generic',
+          elements: [element],
+        },
+      },
+    },
+    apiVersion,
+    igUserId,
+    fetchImpl,
+  });
+}
+
+/**
  * Meta often delivers incomplete message_edit webhooks for new Instagram DMs.
  * Resolve mid → sender + text via Graph API.
  */
@@ -195,6 +241,7 @@ function extractInboundMessages(body) {
 module.exports = {
   sendMessage,
   sendTextMessage,
+  sendGenericTemplate,
   extractInboundMessages,
   fetchMessageByMid,
   isInstagramUserToken,
