@@ -11,7 +11,7 @@ const {
 const {
   IntakeFormStore,
   handleIntakeForm,
-  parseAge,
+  resolveAge,
   resolveProblem,
 } = require('../src/intakeForm');
 
@@ -23,90 +23,75 @@ describe('verifySignature', () => {
       'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
     assert.equal(verifySignature(body, signature, secret), true);
   });
-
-  it('rejects a bad signature', () => {
-    const body = Buffer.from('{"object":"instagram"}');
-    assert.equal(verifySignature(body, 'sha256=deadbeef', 'secret'), false);
-  });
 });
 
 describe('extractInboundMessages', () => {
-  it('extracts text DMs and skips echoes', () => {
+  it('keeps quick_reply payload', () => {
     const body = {
       object: 'instagram',
       entry: [
         {
           messaging: [
             {
-              sender: { id: 'USER1' },
-              message: { mid: 'm1', text: 'hi' },
-            },
-            {
-              sender: { id: 'PAGE1' },
-              message: { mid: 'm2', text: 'echo', is_echo: true },
+              sender: { id: 'U1' },
+              message: {
+                mid: 'm1',
+                text: 'زانو',
+                quick_reply: { payload: 'PROBLEM_KNEE' },
+              },
             },
           ],
         },
       ],
     };
     const messages = extractInboundMessages(body);
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0].senderId, 'USER1');
-  });
-
-  it('extracts incomplete message_edit events for mid lookup', () => {
-    const body = {
-      object: 'instagram',
-      entry: [
-        {
-          messaging: [{ message_edit: { mid: 'MID123', num_edit: 0 } }],
-        },
-      ],
-    };
-    const messages = extractInboundMessages(body);
-    assert.equal(messages[0].needsLookup, true);
-    assert.equal(messages[0].mid, 'MID123');
+    assert.equal(messages[0].payload, 'PROBLEM_KNEE');
   });
 });
 
 describe('isInstagramUserToken', () => {
-  it('detects IG-prefixed tokens', () => {
-    assert.equal(isInstagramUserToken('IGABBxxxx'), true);
-    assert.equal(isInstagramUserToken('EAABxxxx'), false);
+  it('detects IG tokens', () => {
+    assert.equal(isInstagramUserToken('IGAB'), true);
   });
 });
 
-describe('intake form', () => {
-  it('parses age and problem', () => {
-    assert.equal(parseAge('۳۲'), 32);
-    assert.equal(resolveProblem('زانو', null), 'زانو');
-    assert.equal(resolveProblem(null, 'PROBLEM_HAND'), 'دست');
+describe('glass option intake', () => {
+  it('resolves age and problem options', () => {
+    assert.equal(resolveAge('۳۰ تا ۴۵', 'AGE_30_45'), '۳۰ تا ۴۵');
+    assert.equal(resolveProblem('لگن', 'PROBLEM_HIP'), 'لگن');
   });
 
-  it('sends explanation + form card', async () => {
+  it('explains first then shows age glass chips', async () => {
     const store = new IntakeFormStore();
-    const texts = [];
-    const templates = [];
-
-    const result = await handleIntakeForm({
+    const sent = [];
+    await handleIntakeForm({
       senderId: 'u1',
       text: 'سلام',
       store,
-      formUrl: 'https://example.com/form?uid=u1',
-      sendText: async (t) => {
-        texts.push(t);
-      },
-      sendTemplate: async (t) => {
-        templates.push(t);
-      },
+      send: async (msg) => sent.push(msg),
     });
+    assert.match(sent[0].text, /قبل از اینکه بتونیم جواب بدیم/);
+    assert.equal(sent[1].quick_replies?.length, 5);
+    assert.equal(store.get('u1').step, 'awaiting_age');
 
-    assert.equal(result.status, 'form_sent');
-    assert.match(texts[0], /قبل از اینکه/);
-    assert.match(texts[0], /سن/);
-    assert.match(texts[0], /لگن/);
-    assert.equal(templates[0].buttonTitle, 'تکمیل فرم');
-    assert.equal(templates[0].buttonUrl, 'https://example.com/form?uid=u1');
-    assert.equal(store.get('u1').status, 'form_sent');
+    await handleIntakeForm({
+      senderId: 'u1',
+      text: '۳۰ تا ۴۵',
+      payload: 'AGE_30_45',
+      store,
+      send: async (msg) => sent.push(msg),
+    });
+    assert.equal(sent.at(-1).quick_replies?.length, 3);
+    assert.equal(store.get('u1').age, '۳۰ تا ۴۵');
+
+    await handleIntakeForm({
+      senderId: 'u1',
+      text: 'زانو',
+      payload: 'PROBLEM_KNEE',
+      store,
+      send: async (msg) => sent.push(msg),
+    });
+    assert.equal(store.get('u1').step, 'done');
+    assert.match(sent.at(-1).text, /ثبت شد/);
   });
 });

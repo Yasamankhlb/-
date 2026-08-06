@@ -1,114 +1,161 @@
 'use strict';
 
+/** @typedef {'idle' | 'awaiting_age' | 'awaiting_problem' | 'done'} FormStep */
+
+const AGE_OPTIONS = [
+  { title: 'زیر ۲۰', payload: 'AGE_LT_20', label: 'زیر ۲۰' },
+  { title: '۲۰ تا ۳۰', payload: 'AGE_20_30', label: '۲۰ تا ۳۰' },
+  { title: '۳۰ تا ۴۵', payload: 'AGE_30_45', label: '۳۰ تا ۴۵' },
+  { title: '۴۵ تا ۶۰', payload: 'AGE_45_60', label: '۴۵ تا ۶۰' },
+  { title: 'بالای ۶۰', payload: 'AGE_GT_60', label: 'بالای ۶۰' },
+];
+
 const PROBLEM_OPTIONS = [
   { title: 'لگن', payload: 'PROBLEM_HIP', label: 'لگن' },
   { title: 'زانو', payload: 'PROBLEM_KNEE', label: 'زانو' },
   { title: 'دست', payload: 'PROBLEM_HAND', label: 'دست' },
 ];
 
-/**
- * In-memory intake submissions + session markers.
- */
+const AGE_BY_PAYLOAD = Object.fromEntries(AGE_OPTIONS.map((o) => [o.payload, o.label]));
+const AGE_BY_TEXT = Object.fromEntries(AGE_OPTIONS.map((o) => [o.label, o.label]));
+const PROBLEM_BY_PAYLOAD = Object.fromEntries(
+  PROBLEM_OPTIONS.map((o) => [o.payload, o.label])
+);
+const PROBLEM_BY_TEXT = Object.fromEntries(
+  PROBLEM_OPTIONS.map((o) => [o.label, o.label])
+);
+
 class IntakeFormStore {
   constructor() {
-    /** @type {Map<string, { status: string, age?: number, problem?: string, updatedAt: number }>} */
+    /** @type {Map<string, { step: FormStep, age?: string, problem?: string, updatedAt: number }>} */
     this.sessions = new Map();
-    /** @type {Array<object>} */
-    this.submissions = [];
   }
 
   get(senderId) {
-    return (
-      this.sessions.get(senderId) || {
-        status: 'idle',
-        updatedAt: Date.now(),
-      }
-    );
+    return this.sessions.get(senderId) || { step: 'idle', updatedAt: Date.now() };
   }
 
   set(senderId, data) {
     this.sessions.set(senderId, { ...data, updatedAt: Date.now() });
   }
-
-  addSubmission(entry) {
-    this.submissions.unshift(entry);
-    if (this.submissions.length > 200) this.submissions.length = 200;
-  }
 }
 
-function parseAge(value) {
-  if (value == null || value === '') return null;
-  const normalized = String(value)
-    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .trim();
-  const match = normalized.match(/\d{1,3}/);
-  if (!match) return null;
-  const age = Number(match[0]);
-  if (!Number.isFinite(age) || age < 1 || age > 120) return null;
-  return age;
+function toQuickReplies(options) {
+  return options.map((o) => ({
+    content_type: 'text',
+    title: o.title,
+    payload: o.payload,
+  }));
+}
+
+function resolveAge(text, payload) {
+  if (payload && AGE_BY_PAYLOAD[payload]) return AGE_BY_PAYLOAD[payload];
+  const cleaned = String(text || '').trim();
+  return AGE_BY_TEXT[cleaned] || null;
 }
 
 function resolveProblem(text, payload) {
-  if (payload) {
-    const byPayload = PROBLEM_OPTIONS.find((o) => o.payload === payload);
-    if (byPayload) return byPayload.label;
-  }
+  if (payload && PROBLEM_BY_PAYLOAD[payload]) return PROBLEM_BY_PAYLOAD[payload];
   const cleaned = String(text || '').trim();
-  const byText = PROBLEM_OPTIONS.find((o) => o.label === cleaned);
-  return byText ? byText.label : null;
+  return PROBLEM_BY_TEXT[cleaned] || null;
+}
+
+function introText() {
+  return (
+    'سلام، ممنون از پیام‌تون.\n\n' +
+    'قبل از اینکه بتونیم جواب بدیم، لازم است این دو مورد را به ما بگویید:\n' +
+    '۱) سن\n' +
+    '۲) نوع مشکل (لگن / زانو / دست)\n\n' +
+    'از گزینه‌های شیشه‌ای زیر انتخاب کنید.'
+  );
 }
 
 /**
- * Opening DM: explain why we need info, then a card button to the form.
+ * In-app Instagram glass-style options via Quick Replies (no external link).
  */
-async function handleIntakeForm({
-  senderId,
-  text,
-  store,
-  sendText,
-  sendTemplate,
-  formUrl,
-}) {
+async function handleIntakeForm({ senderId, text, payload = null, store, send }) {
   const session = store.get(senderId);
-  const incoming = String(text || '').trim().toLowerCase();
+  const incoming = String(text || '').trim();
+  const lower = incoming.toLowerCase();
   const wantsRestart =
-    incoming === 'شروع' ||
-    incoming === 'start' ||
-    incoming === 'از اول' ||
+    lower === 'شروع' ||
+    lower === 'start' ||
+    lower === 'از اول' ||
     incoming === 'فرم';
 
-  if (session.status === 'submitted' && !wantsRestart) {
-    await sendText(
-      'اطلاعات شما قبلاً ثبت شده است.\nاگر می‌خواهید دوباره فرم را پر کنید، بنویسید: شروع'
-    );
-    return { status: 'already_submitted' };
+  // Start / restart: explain both questions, then show age glass chips
+  if (session.step === 'idle' || session.step === 'done' || wantsRestart) {
+    store.set(senderId, { step: 'awaiting_age' });
+
+    await send({ text: introText() });
+    await send({
+      text: 'سن شما کدام است؟',
+      quick_replies: toQuickReplies(AGE_OPTIONS),
+    });
+    return { step: 'awaiting_age' };
   }
 
-  store.set(senderId, { status: 'form_sent' });
+  if (session.step === 'awaiting_age') {
+    const age = resolveAge(incoming, payload);
+    if (!age) {
+      await send({
+        text: 'لطفاً یکی از گزینه‌های سن را لمس کنید:',
+        quick_replies: toQuickReplies(AGE_OPTIONS),
+      });
+      return { step: 'awaiting_age' };
+    }
 
-  await sendText(
-    'سلام، ممنون از پیام‌تون 🌿\n\n' +
-      'قبل از اینکه بتونیم دقیق راهنمایی‌تون کنیم، لازم است این دو مورد را به ما بگویید:\n' +
-      '• سن\n' +
-      '• نوع مشکل (لگن / زانو / دست)\n\n' +
-      'لطفاً فرم زیر را در یک صفحه تکمیل کنید.'
-  );
+    store.set(senderId, { step: 'awaiting_problem', age });
+    await send({
+      text: 'نوع مشکل را انتخاب کنید:',
+      quick_replies: toQuickReplies(PROBLEM_OPTIONS),
+    });
+    return { step: 'awaiting_problem', age };
+  }
 
-  await sendTemplate({
-    title: 'فرم ارزیابی اولیه',
-    subtitle: 'سن و نوع مشکل را در یک کارت وارد کنید',
-    buttonTitle: 'تکمیل فرم',
-    buttonUrl: formUrl,
+  if (session.step === 'awaiting_problem') {
+    const problem = resolveProblem(incoming, payload);
+    if (!problem) {
+      await send({
+        text: 'لطفاً یکی از گزینه‌های مشکل را لمس کنید:',
+        quick_replies: toQuickReplies(PROBLEM_OPTIONS),
+      });
+      return { step: 'awaiting_problem', age: session.age };
+    }
+
+    store.set(senderId, {
+      step: 'done',
+      age: session.age,
+      problem,
+    });
+
+    await send({
+      text:
+        'ثبت شد.\n\n' +
+        `سن: ${session.age}\n` +
+        `مشکل: ${problem}\n\n` +
+        'ممنون. الان می‌تونیم بهتر راهنمایی‌تون کنیم.\n' +
+        'برای شروع دوباره بنویسید: شروع',
+    });
+    return { step: 'done', age: session.age, problem };
+  }
+
+  store.set(senderId, { step: 'awaiting_age' });
+  await send({ text: introText() });
+  await send({
+    text: 'سن شما کدام است؟',
+    quick_replies: toQuickReplies(AGE_OPTIONS),
   });
-
-  return { status: 'form_sent' };
+  return { step: 'awaiting_age' };
 }
 
 module.exports = {
   IntakeFormStore,
   handleIntakeForm,
-  parseAge,
+  resolveAge,
   resolveProblem,
+  AGE_OPTIONS,
   PROBLEM_OPTIONS,
+  toQuickReplies,
+  introText,
 };

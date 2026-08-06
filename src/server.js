@@ -2,22 +2,15 @@
 
 require('dotenv').config();
 
-const path = require('path');
 const express = require('express');
 const { verifySignature } = require('./verifySignature');
 const {
   sendTextMessage,
-  sendGenericTemplate,
   extractInboundMessages,
   fetchMessageByMid,
   isInstagramUserToken,
 } = require('./instagram');
-const {
-  IntakeFormStore,
-  handleIntakeForm,
-  parseAge,
-  resolveProblem,
-} = require('./intakeForm');
+const { IntakeFormStore, handleIntakeForm } = require('./intakeForm');
 
 const {
   PORT = '3000',
@@ -28,7 +21,6 @@ const {
   IG_USER_ID = 'me',
   GRAPH_API_VERSION = 'v21.0',
   SKIP_SIGNATURE_VERIFY = 'false',
-  PUBLIC_BASE_URL = '',
 } = process.env;
 
 const ACCESS_TOKEN = INSTAGRAM_ACCESS_TOKEN || PAGE_ACCESS_TOKEN;
@@ -44,81 +36,13 @@ app.use(
   })
 );
 
-app.use(express.static(path.join(__dirname, '..', 'public')));
-
-function publicBase(req) {
-  if (PUBLIC_BASE_URL) return PUBLIC_BASE_URL.replace(/\/$/, '');
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-  const host = req.get('x-forwarded-host') || req.get('host');
-  return `${proto}://${host}`;
-}
-
 app.get('/', (_req, res) => {
   const mode = isInstagramUserToken(ACCESS_TOKEN || '')
     ? 'instagram-login'
     : 'facebook-page';
   res
     .type('text')
-    .send(`Instagram chic intake form webhook is running (${mode}).`);
-});
-
-app.get('/form', (req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'public', 'form.html'));
-});
-
-app.get('/api/submissions', (_req, res) => {
-  res.json({ data: formStore.submissions.slice(0, 50) });
-});
-
-app.post('/api/intake', async (req, res) => {
-  try {
-    const uid = String(req.body?.uid || '').trim();
-    const age = parseAge(req.body?.age);
-    const problem = resolveProblem(req.body?.problem, null);
-
-    if (age == null) {
-      return res.status(400).json({ error: 'سن معتبر نیست' });
-    }
-    if (!problem) {
-      return res.status(400).json({ error: 'نوع مشکل را انتخاب کنید' });
-    }
-
-    const entry = {
-      uid: uid || null,
-      age,
-      problem,
-      createdAt: new Date().toISOString(),
-    };
-    formStore.addSubmission(entry);
-    if (uid) {
-      formStore.set(uid, { status: 'submitted', age, problem });
-    }
-
-    console.log('Intake submitted', entry);
-
-    if (uid && ACCESS_TOKEN) {
-      try {
-        await sendTextMessage({
-          accessToken: ACCESS_TOKEN,
-          recipientId: uid,
-          text:
-            `ثبت شد ✅\n\n` +
-            `سن: ${age}\n` +
-            `مشکل: ${problem}\n\n` +
-            `ممنون. به‌زودی با شما هماهنگ می‌کنیم.`,
-          apiVersion: GRAPH_API_VERSION,
-          igUserId: IG_USER_ID,
-        });
-      } catch (err) {
-        console.error('Confirm DM failed:', err.message);
-      }
-    }
-
-    return res.json({ ok: true, age, problem });
-  } catch (err) {
-    console.error('Intake API error:', err);
-    return res.status(500).json({ error: 'خطای سرور' });
-  }
+    .send(`Instagram glass-option intake bot is running (${mode}).`);
 });
 
 app.get('/webhook', (req, res) => {
@@ -166,16 +90,11 @@ app.post('/webhook', async (req, res) => {
       return;
     }
 
-    const base = (PUBLIC_BASE_URL || '').replace(/\/$/, '');
-    if (!base) {
-      console.error('PUBLIC_BASE_URL missing; cannot build form link');
-      return;
-    }
-
     const messages = extractInboundMessages(req.body);
     for (const msg of messages) {
       let senderId = msg.senderId;
       let text = msg.text || '';
+      let payload = msg.payload || null;
 
       if (msg.needsLookup && msg.mid) {
         try {
@@ -205,37 +124,26 @@ app.post('/webhook', async (req, res) => {
       console.log('Inbound DM', {
         from: senderId,
         text: text?.slice(0, 80) || '(non-text)',
+        payload,
       });
-
-      const formUrl = `${base}/form?uid=${encodeURIComponent(senderId)}`;
 
       try {
         const result = await handleIntakeForm({
           senderId,
           text,
+          payload,
           store: formStore,
-          formUrl,
-          sendText: (messageText) =>
+          send: (message) =>
             sendTextMessage({
               accessToken: ACCESS_TOKEN,
               recipientId: senderId,
-              text: messageText,
-              apiVersion: GRAPH_API_VERSION,
-              igUserId: IG_USER_ID,
-            }),
-          sendTemplate: ({ title, subtitle, buttonTitle, buttonUrl }) =>
-            sendGenericTemplate({
-              accessToken: ACCESS_TOKEN,
-              recipientId: senderId,
-              title,
-              subtitle,
-              buttonTitle,
-              buttonUrl,
+              text: message.text,
+              quick_replies: message.quick_replies,
               apiVersion: GRAPH_API_VERSION,
               igUserId: IG_USER_ID,
             }),
         });
-        console.log('Form flow →', result);
+        console.log('Form step →', result);
       } catch (err) {
         console.error('Failed form reply:', err.message);
       }
@@ -257,14 +165,7 @@ function assertConfig() {
   } else {
     console.log(
       'Auth mode:',
-      isInstagramUserToken(ACCESS_TOKEN)
-        ? 'Instagram Login'
-        : 'Facebook Page'
-    );
-  }
-  if (!PUBLIC_BASE_URL) {
-    console.warn(
-      'PUBLIC_BASE_URL is empty — set it to your public https URL for form links'
+      isInstagramUserToken(ACCESS_TOKEN) ? 'Instagram Login' : 'Facebook Page'
     );
   }
 }
@@ -274,9 +175,8 @@ assertConfig();
 if (require.main === module) {
   app.listen(Number(PORT), () => {
     console.log(`Listening on http://0.0.0.0:${PORT}`);
-    console.log(`Form UI: /form`);
-    console.log(`Webhook: /webhook`);
+    console.log('In-app glass options: age ranges → لگن/زانو/دست');
   });
 }
 
-module.exports = { app, formStore, publicBase };
+module.exports = { app, formStore };
