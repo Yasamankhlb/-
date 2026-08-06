@@ -76,6 +76,21 @@ app.post('/webhook', async (req, res) => {
   res.sendStatus(200);
 
   try {
+    console.log(
+      'Webhook POST received',
+      JSON.stringify(
+        {
+          object: req.body?.object,
+          entryCount: Array.isArray(req.body?.entry) ? req.body.entry.length : 0,
+          keys: req.body ? Object.keys(req.body) : [],
+        },
+        null,
+        0
+      )
+    );
+    // Full payload helps debug Meta dashboard / field subscription issues
+    console.log('Webhook body:', JSON.stringify(req.body));
+
     const skipVerify = SKIP_SIGNATURE_VERIFY === 'true';
     if (!skipVerify) {
       const signature = req.get('X-Hub-Signature-256');
@@ -87,6 +102,7 @@ app.post('/webhook', async (req, res) => {
 
     const objectType = req.body?.object;
     if (objectType !== 'instagram' && objectType !== 'page') {
+      console.warn('Ignoring webhook object type:', objectType);
       return;
     }
 
