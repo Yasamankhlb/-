@@ -59,7 +59,7 @@ describe('AI-first conversation', () => {
   });
 
   it('detects pelvic tilt from text', () => {
-    assert.equal(detectProblemFromText('تینت قد و لگن'), 'لگن');
+    assert.equal(detectProblemFromText('تینت قد و لگن'), 'تیلت لگن');
   });
 
   it('answers first then soft-asks age with chips', async () => {
@@ -129,6 +129,18 @@ describe('AI-first conversation', () => {
     });
     assert.match(text, /MRI|تیلت|لگن/);
     assert.match(text, /برای راهنمایی بهتر سن‌تون رو بگید/);
+  });
+
+  it('fallback answers pill history from current content not old MRI', () => {
+    const text = fallbackSecretaryReply({
+      age: '۴۵ تا ۶۰',
+      problem: 'لگن',
+      text:
+        'من ۴ دوره قرص چاقی مگابیسیک مصرف کردم گین آپ خوردم پاهام ترک خورد صبح نتونستم تکون بدم سیاتیک گفتن بنظرتون از قرصا هست؟',
+      askAge: false,
+    });
+    assert.match(text, /قرص|گین|دایرکت/);
+    assert.doesNotMatch(text, /MRI لگن نرمال/);
   });
 
   it('secretaryReply uses fallback without API key', async () => {
