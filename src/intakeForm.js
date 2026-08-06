@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+
 /** @typedef {'idle' | 'awaiting_age' | 'awaiting_problem' | 'done'} FormStep */
 
 const AGE_OPTIONS = [
@@ -25,10 +28,31 @@ const PROBLEM_BY_TEXT = Object.fromEntries(
   PROBLEM_OPTIONS.map((o) => [o.label, o.label])
 );
 
+const SESSION_FILE = path.join(__dirname, '..', '.sessions.json');
+
 class IntakeFormStore {
-  constructor() {
+  constructor(filePath = SESSION_FILE) {
+    this.filePath = filePath;
     /** @type {Map<string, { step: FormStep, age?: string, problem?: string, updatedAt: number }>} */
     this.sessions = new Map();
+    this.#load();
+  }
+
+  #load() {
+    try {
+      if (!fs.existsSync(this.filePath)) return;
+      const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      for (const [k, v] of Object.entries(raw || {})) {
+        this.sessions.set(k, v);
+      }
+    } catch (_err) {
+      // ignore corrupt session file
+    }
+  }
+
+  #save() {
+    const obj = Object.fromEntries(this.sessions.entries());
+    fs.writeFileSync(this.filePath, JSON.stringify(obj, null, 2));
   }
 
   get(senderId) {
@@ -37,6 +61,7 @@ class IntakeFormStore {
 
   set(senderId, data) {
     this.sessions.set(senderId, { ...data, updatedAt: Date.now() });
+    this.#save();
   }
 }
 
@@ -52,13 +77,13 @@ function resolveAge(text, payload) {
   if (payload && AGE_BY_PAYLOAD[payload]) return AGE_BY_PAYLOAD[payload];
   const cleaned = String(text || '').trim();
   if (AGE_BY_TEXT[cleaned]) return AGE_BY_TEXT[cleaned];
-  // Also accept Latin-digit variants of the same labels
   const normalized = cleaned
     .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
   for (const opt of AGE_OPTIONS) {
-    const latin = opt.label
-      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+    const latin = opt.label.replace(/[۰-۹]/g, (d) =>
+      String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+    );
     if (normalized === latin || cleaned === opt.title) return opt.label;
   }
   return null;
@@ -80,9 +105,6 @@ function introText() {
   );
 }
 
-/**
- * In-app Instagram glass-style options via Quick Replies (no external link).
- */
 async function handleIntakeForm({ senderId, text, payload = null, store, send }) {
   const session = store.get(senderId);
   const incoming = String(text || '').trim();
@@ -93,10 +115,20 @@ async function handleIntakeForm({ senderId, text, payload = null, store, send })
     lower === 'از اول' ||
     incoming === 'فرم';
 
-  // Start / restart: explain both questions, then show age glass chips
-  if (session.step === 'idle' || session.step === 'done' || wantsRestart) {
-    store.set(senderId, { step: 'awaiting_age' });
+  const ageValue = resolveAge(incoming, payload);
+  const problemValue = resolveProblem(incoming, payload);
 
+  if (session.step === 'idle' || session.step === 'done' || wantsRestart) {
+    if (ageValue && !wantsRestart) {
+      store.set(senderId, { step: 'awaiting_problem', age: ageValue });
+      await send({
+        text: `سن ثبت شد: ${ageValue}\n\nنوع مشکل را انتخاب کنید:`,
+        quick_replies: toQuickReplies(PROBLEM_OPTIONS),
+      });
+      return { step: 'awaiting_problem', age: ageValue };
+    }
+
+    store.set(senderId, { step: 'awaiting_age' });
     await send({ text: introText() });
     await send({
       text: 'سن شما کدام است؟',
@@ -106,8 +138,7 @@ async function handleIntakeForm({ senderId, text, payload = null, store, send })
   }
 
   if (session.step === 'awaiting_age') {
-    const age = resolveAge(incoming, payload);
-    if (!age) {
+    if (!ageValue) {
       await send({
         text: 'لطفاً یکی از گزینه‌های سن را لمس کنید:',
         quick_replies: toQuickReplies(AGE_OPTIONS),
@@ -115,39 +146,42 @@ async function handleIntakeForm({ senderId, text, payload = null, store, send })
       return { step: 'awaiting_age' };
     }
 
-    store.set(senderId, { step: 'awaiting_problem', age });
+    store.set(senderId, { step: 'awaiting_problem', age: ageValue });
     await send({
-      text: 'نوع مشکل را انتخاب کنید:',
+      text: `سن ثبت شد: ${ageValue}\n\nنوع مشکل را انتخاب کنید:`,
       quick_replies: toQuickReplies(PROBLEM_OPTIONS),
     });
-    return { step: 'awaiting_problem', age };
+    return { step: 'awaiting_problem', age: ageValue };
   }
 
   if (session.step === 'awaiting_problem') {
-    const problem = resolveProblem(incoming, payload);
-    if (!problem) {
+    if (!problemValue) {
+      if (ageValue) {
+        store.set(senderId, { step: 'awaiting_problem', age: ageValue });
+      }
       await send({
         text: 'لطفاً یکی از گزینه‌های مشکل را لمس کنید:',
         quick_replies: toQuickReplies(PROBLEM_OPTIONS),
       });
-      return { step: 'awaiting_problem', age: session.age };
+      return { step: 'awaiting_problem', age: store.get(senderId).age };
     }
 
+    const age = session.age;
     store.set(senderId, {
       step: 'done',
-      age: session.age,
-      problem,
+      age,
+      problem: problemValue,
     });
 
     await send({
       text:
         'ثبت شد.\n\n' +
-        `سن: ${session.age}\n` +
-        `مشکل: ${problem}\n\n` +
+        `سن: ${age}\n` +
+        `مشکل: ${problemValue}\n\n` +
         'ممنون. الان می‌تونیم بهتر راهنمایی‌تون کنیم.\n' +
         'برای شروع دوباره بنویسید: شروع',
     });
-    return { step: 'done', age: session.age, problem };
+    return { step: 'done', age, problem: problemValue };
   }
 
   store.set(senderId, { step: 'awaiting_age' });
