@@ -83,11 +83,55 @@ async function sendTextMessage({
 }
 
 /**
+ * Meta often delivers incomplete message_edit webhooks for new Instagram DMs.
+ * Resolve mid → sender + text via Graph API.
+ *
+ * @param {{
+ *   accessToken: string,
+ *   mid: string,
+ *   apiVersion?: string,
+ *   fetchImpl?: typeof fetch
+ * }} options
+ */
+async function fetchMessageByMid({
+  accessToken,
+  mid,
+  apiVersion = 'v21.0',
+  fetchImpl = fetch,
+}) {
+  if (!accessToken || !mid) return null;
+
+  const url = new URL(
+    `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(mid)}`
+  );
+  url.searchParams.set('fields', 'id,message,from,to,created_time');
+  url.searchParams.set('access_token', accessToken);
+
+  const response = await fetchImpl(url);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail =
+      payload?.error?.message ||
+      payload?.error?.error_user_msg ||
+      JSON.stringify(payload);
+    throw new Error(`Lookup mid failed ${response.status}: ${detail}`);
+  }
+
+  return {
+    senderId: payload?.from?.id || null,
+    text: payload?.message || '',
+    mid: payload?.id || mid,
+    username: payload?.from?.username || null,
+  };
+}
+
+/**
  * Extract inbound Instagram/Messenger message events from a webhook body.
+ * Includes incomplete message_edit events (needs mid lookup later).
  * Skips echoes (messages we sent ourselves).
  *
  * @param {object} body
- * @returns {{ senderId: string, text: string, mid?: string }[]}
+ * @returns {{ senderId: string|null, text: string, mid?: string, needsLookup?: boolean }[]}
  */
 function extractInboundMessages(body) {
   const results = [];
@@ -98,22 +142,28 @@ function extractInboundMessages(body) {
   for (const entry of body.entry) {
     const messagingEvents = entry.messaging || entry.standby || [];
     for (const event of messagingEvents) {
-      if (!event?.message || event.message.is_echo) {
-        continue;
-      }
-      if (event.message.is_deleted) {
+      // Normal message payload
+      if (event?.message && !event.message.is_echo && !event.message.is_deleted) {
+        const senderId = event.sender?.id || null;
+        if (!senderId && !event.message.mid) continue;
+        results.push({
+          senderId,
+          text: event.message.text || '',
+          mid: event.message.mid,
+          needsLookup: !senderId,
+        });
         continue;
       }
 
-      const senderId = event.sender?.id;
-      const text = event.message.text;
-      if (!senderId) continue;
-
-      results.push({
-        senderId,
-        text: text || '',
-        mid: event.message.mid,
-      });
+      // Broken/incomplete Instagram webhook: message_edit with only mid
+      if (event?.message_edit?.mid) {
+        results.push({
+          senderId: event.sender?.id || null,
+          text: event.message_edit.text || '',
+          mid: event.message_edit.mid,
+          needsLookup: !event.sender?.id || !event.message_edit.text,
+        });
+      }
     }
   }
 
@@ -123,5 +173,6 @@ function extractInboundMessages(body) {
 module.exports = {
   sendTextMessage,
   extractInboundMessages,
+  fetchMessageByMid,
   isInstagramUserToken,
 };

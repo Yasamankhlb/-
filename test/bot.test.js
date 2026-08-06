@@ -52,6 +52,27 @@ describe('extractInboundMessages', () => {
     assert.equal(messages[0].senderId, 'USER1');
     assert.equal(messages[0].text, 'hi');
   });
+
+  it('extracts incomplete message_edit events for mid lookup', () => {
+    const body = {
+      object: 'instagram',
+      entry: [
+        {
+          messaging: [
+            {
+              timestamp: 1,
+              message_edit: { mid: 'MID123', num_edit: 0 },
+            },
+          ],
+        },
+      ],
+    };
+
+    const messages = extractInboundMessages(body);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].mid, 'MID123');
+    assert.equal(messages[0].needsLookup, true);
+  });
 });
 
 describe('ReplyCooldown', () => {

@@ -8,6 +8,7 @@ const { ReplyCooldown } = require('./cooldown');
 const {
   sendTextMessage,
   extractInboundMessages,
+  fetchMessageByMid,
   isInstagramUserToken,
 } = require('./instagram');
 
@@ -88,7 +89,6 @@ app.post('/webhook', async (req, res) => {
         0
       )
     );
-    // Full payload helps debug Meta dashboard / field subscription issues
     console.log('Webhook body:', JSON.stringify(req.body));
 
     const skipVerify = SKIP_SIGNATURE_VERIFY === 'true';
@@ -108,26 +108,54 @@ app.post('/webhook', async (req, res) => {
 
     const messages = extractInboundMessages(req.body);
     for (const msg of messages) {
+      let senderId = msg.senderId;
+      let text = msg.text || '';
+
+      if (msg.needsLookup && msg.mid) {
+        try {
+          const full = await fetchMessageByMid({
+            accessToken: ACCESS_TOKEN,
+            mid: msg.mid,
+            apiVersion: GRAPH_API_VERSION,
+          });
+          if (full?.senderId) senderId = full.senderId;
+          if (full?.text) text = full.text;
+          console.log('Resolved message_edit mid', {
+            username: full?.username,
+            from: senderId,
+            text: text?.slice(0, 80) || '(non-text)',
+          });
+        } catch (err) {
+          console.error('Failed to resolve mid:', err.message);
+          continue;
+        }
+      }
+
+      if (!senderId) {
+        console.warn('No senderId after lookup, skip');
+        continue;
+      }
+
       console.log('Inbound DM', {
-        from: msg.senderId,
-        text: msg.text?.slice(0, 80) || '(non-text)',
+        from: senderId,
+        text: text?.slice(0, 80) || '(non-text)',
       });
 
-      if (!cooldown.shouldReply(msg.senderId)) {
-        console.log('Cooldown active, skip reply for', msg.senderId);
+      if (!cooldown.shouldReply(senderId)) {
+        console.log('Cooldown active, skip reply for', senderId);
         continue;
       }
 
       try {
         await sendTextMessage({
           accessToken: ACCESS_TOKEN,
-          recipientId: msg.senderId,
+          recipientId: senderId,
           text: AUTO_REPLY_TEXT,
           apiVersion: GRAPH_API_VERSION,
           igUserId: IG_USER_ID,
         });
-        cooldown.markReplied(msg.senderId);
-        console.log('Auto-replied to', msg.senderId);
+        cooldown.markReplied(senderId);
+        console.log('Auto-replied to', senderId);
       } catch (err) {
         console.error('Failed to send reply:', err.message);
       }
