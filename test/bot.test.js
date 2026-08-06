@@ -87,11 +87,12 @@ describe('AI-first conversation', () => {
 
     assert.equal(first.askedAge, true);
     assert.equal(first.problem, 'لگن');
+    assert.equal(first.chips, 'age');
     assert.equal(sent.length, 2);
-    assert.equal(sent[0].quick_replies, undefined);
+    assert.ok(Array.isArray(sent[0].quick_replies)); // visit chips on answer
     assert.match(sent[0].text, /پاسخ منشی/);
     assert.match(sent[1].text, /برای راهنمایی بهتر سن‌تون رو بگید/);
-    assert.ok(Array.isArray(sent[1].quick_replies));
+    assert.ok(Array.isArray(sent[1].quick_replies)); // age chips
 
     const agePick = await handleConversation({
       senderId: 'u1',
@@ -103,7 +104,9 @@ describe('AI-first conversation', () => {
     });
     assert.equal(agePick.savedAge, true);
     assert.equal(agePick.age, '۳۰ تا ۴۵');
+    assert.equal(agePick.chips, 'visit');
     assert.match(sent.at(-1).text, /ثبت شد/);
+    assert.ok(Array.isArray(sent.at(-1).quick_replies));
 
     const follow = await handleConversation({
       senderId: 'u1',
@@ -114,11 +117,26 @@ describe('AI-first conversation', () => {
         text: askAge ? 'should not ask age' : `باشه سن ${age}`,
         source: 'test',
         problem: 'لگن',
+        triage: 'appointment',
       }),
     });
     assert.equal(follow.askedAge, false);
-    assert.equal(sent.at(-1).quick_replies, undefined);
+    assert.equal(follow.chips, 'visit');
+    assert.ok(Array.isArray(sent.at(-1).quick_replies));
     assert.match(sent.at(-1).text, /۳۰ تا ۴۵/);
+
+    const visitPick = await handleConversation({
+      senderId: 'u1',
+      text: 'نوبت حضوری',
+      payload: 'VISIT_IN_PERSON',
+      store,
+      send,
+      askAi: async () => ({ text: 'should not run', source: 'test' }),
+    });
+    assert.equal(visitPick.savedVisit, true);
+    assert.equal(visitPick.preferredVisit, 'نوبت حضوری');
+    assert.ok(Array.isArray(sent.at(-1).quick_replies));
+    assert.match(sent.at(-1).text, /حضوری/);
 
     fs.unlinkSync(tmp);
   });

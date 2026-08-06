@@ -13,8 +13,19 @@ const AGE_OPTIONS = [
   { title: 'بالای ۶۰', payload: 'AGE_GT_60', label: 'بالای ۶۰' },
 ];
 
+const VISIT_OPTIONS = [
+  { title: 'نوبت حضوری', payload: 'VISIT_IN_PERSON', label: 'نوبت حضوری' },
+  { title: 'ویزیت آنلاین', payload: 'VISIT_ONLINE', label: 'ویزیت آنلاین' },
+];
+
 const AGE_BY_PAYLOAD = Object.fromEntries(AGE_OPTIONS.map((o) => [o.payload, o.label]));
 const AGE_BY_TEXT = Object.fromEntries(AGE_OPTIONS.map((o) => [o.label, o.label]));
+const VISIT_BY_PAYLOAD = Object.fromEntries(
+  VISIT_OPTIONS.map((o) => [o.payload, o.label])
+);
+const VISIT_BY_TEXT = Object.fromEntries(
+  VISIT_OPTIONS.map((o) => [o.label, o.label])
+);
 
 const SESSION_FILE = path.join(__dirname, '..', '.sessions.json');
 
@@ -97,18 +108,28 @@ function resolveAge(text, payload) {
   return null;
 }
 
+function resolveVisit(text, payload) {
+  if (payload && VISIT_BY_PAYLOAD[payload]) return VISIT_BY_PAYLOAD[payload];
+  const cleaned = String(text || '').trim();
+  if (VISIT_BY_TEXT[cleaned]) return VISIT_BY_TEXT[cleaned];
+  if (/حضوری/.test(cleaned) && /نوبت|ویزیت/.test(cleaned)) return 'نوبت حضوری';
+  if (/آنلاین|online/i.test(cleaned) && /نوبت|ویزیت/.test(cleaned)) {
+    return 'ویزیت آنلاین';
+  }
+  return null;
+}
+
 const AGE_ASK_TEXT = 'برای راهنمایی بهتر سن‌تون رو بگید.';
+const VISIT_ASK_TEXT = 'برای ادامه، یکی از گزینه‌های زیر را انتخاب کنید:';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
- * AI-first flow:
- * 1) send the answer alone
- * 2) after a short delay, soft-ask age with glass chips
- *    (Instagram can reorder two quick sends — delay keeps order)
- * 3) if user taps age, save and acknowledge
+ * Always end with glass chips:
+ * - if age missing → age chips
+ * - otherwise → visit chips (حضوری / آنلاین)
  */
 async function handleConversation({
   senderId,
@@ -122,10 +143,11 @@ async function handleConversation({
   const session = store.get(senderId);
   const incoming = String(text || '').trim();
   const ageValue = resolveAge(incoming, payload);
+  const visitValue = resolveVisit(incoming, payload);
   const wantsRestart =
     ['شروع', 'start', 'از اول', 'فرم'].includes(incoming.toLowerCase());
 
-  // User selected age chip
+  // Age chip
   if (ageValue) {
     store.set(senderId, {
       step: 'chatting',
@@ -134,9 +156,37 @@ async function handleConversation({
       history: session.history || [],
     });
     await send({
-      text: `متشکرم، سن‌تان ثبت شد: ${ageValue}.\nاگر سوال دیگری دارید بفرستید یا برای نوبت بگویید چه زمانی مناسب است.`,
+      text:
+        `متشکرم، سن‌تان ثبت شد: ${ageValue}.\n` +
+        'حالا بفرمایید نوبت حضوری می‌خواهید یا ویزیت آنلاین؟',
+      quick_replies: toQuickReplies(VISIT_OPTIONS),
     });
-    return { step: 'chatting', age: ageValue, savedAge: true };
+    return { step: 'chatting', age: ageValue, savedAge: true, chips: 'visit' };
+  }
+
+  // Visit chip
+  if (visitValue) {
+    const kind = visitValue === 'ویزیت آنلاین' ? 'آنلاین' : 'حضوری';
+    store.set(senderId, {
+      step: 'chatting',
+      age: session.age,
+      problem: session.problem,
+      preferredVisit: visitValue,
+      history: session.history || [],
+    });
+    await send({
+      text:
+        `عالی، ${visitValue} ثبت شد.\n` +
+        `بفرمایید چه روز و بازه ساعتی برای نوبت ${kind} مناسب‌تر است.`,
+      quick_replies: toQuickReplies(VISIT_OPTIONS),
+    });
+    return {
+      step: 'chatting',
+      age: session.age,
+      preferredVisit: visitValue,
+      savedVisit: true,
+      chips: 'visit',
+    };
   }
 
   if (wantsRestart) {
@@ -144,6 +194,7 @@ async function handleConversation({
       step: 'idle',
       age: undefined,
       problem: undefined,
+      preferredVisit: undefined,
       history: [],
     });
   }
@@ -151,7 +202,6 @@ async function handleConversation({
   const current = store.get(senderId);
   const askAge = !current.age;
 
-  // Never put the age ask inside the answer bubble — send it second.
   const ai = await askAi({
     text: incoming,
     age: current.age,
@@ -166,7 +216,9 @@ async function handleConversation({
     step: 'chatting',
     age: current.age,
     problem: ai.problem || current.problem,
+    preferredVisit: current.preferredVisit,
     history: current.history || [],
+    lastTriage: ai.triage || null,
   });
   store.appendHistory(senderId, 'user', incoming);
   store.appendHistory(
@@ -175,24 +227,43 @@ async function handleConversation({
     askAge ? `${answerText}\n\n${AGE_ASK_TEXT}` : answerText
   );
 
-  // 1) answer first
-  await send({ text: answerText });
-
-  // 2) then age chips, after delay so Instagram keeps order
   if (askAge) {
+    // Answer first (still with visit chips so glass options always exist),
+    // then age chips as the focused next step.
+    await send({
+      text: answerText,
+      quick_replies: toQuickReplies(VISIT_OPTIONS),
+    });
     await sleep(ageAskDelayMs);
     await send({
       text: AGE_ASK_TEXT,
       quick_replies: toQuickReplies(AGE_OPTIONS),
     });
+    return {
+      step: 'chatting',
+      age: current.age,
+      problem: ai.problem || current.problem,
+      aiSource: ai.source,
+      triage: ai.triage,
+      askedAge: true,
+      chips: 'age',
+    };
   }
+
+  // Age known → answer + visit glass chips (always)
+  await send({
+    text: answerText,
+    quick_replies: toQuickReplies(VISIT_OPTIONS),
+  });
 
   return {
     step: 'chatting',
     age: current.age,
     problem: ai.problem || current.problem,
     aiSource: ai.source,
-    askedAge: askAge,
+    triage: ai.triage,
+    askedAge: false,
+    chips: 'visit',
   };
 }
 
@@ -200,7 +271,10 @@ module.exports = {
   IntakeFormStore,
   handleConversation,
   resolveAge,
+  resolveVisit,
   AGE_OPTIONS,
+  VISIT_OPTIONS,
   AGE_ASK_TEXT,
+  VISIT_ASK_TEXT,
   toQuickReplies,
 };
