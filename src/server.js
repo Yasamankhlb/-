@@ -5,18 +5,26 @@ require('dotenv').config();
 const express = require('express');
 const { verifySignature } = require('./verifySignature');
 const { ReplyCooldown } = require('./cooldown');
-const { sendTextMessage, extractInboundMessages } = require('./instagram');
+const {
+  sendTextMessage,
+  extractInboundMessages,
+  isInstagramUserToken,
+} = require('./instagram');
 
 const {
   PORT = '3000',
   VERIFY_TOKEN,
   META_APP_SECRET,
   PAGE_ACCESS_TOKEN,
+  INSTAGRAM_ACCESS_TOKEN,
+  IG_USER_ID = 'me',
   AUTO_REPLY_TEXT = 'سلام؛ به زودی به شما جواب خواهم داد',
   REPLY_COOLDOWN_HOURS = '24',
   GRAPH_API_VERSION = 'v21.0',
   SKIP_SIGNATURE_VERIFY = 'false',
 } = process.env;
+
+const ACCESS_TOKEN = INSTAGRAM_ACCESS_TOKEN || PAGE_ACCESS_TOKEN;
 
 const app = express();
 const cooldown = new ReplyCooldown(Number(REPLY_COOLDOWN_HOURS) || 24);
@@ -31,7 +39,12 @@ app.use(
 );
 
 app.get('/', (_req, res) => {
-  res.type('text').send('Instagram DM auto-reply webhook is running.');
+  const mode = isInstagramUserToken(ACCESS_TOKEN || '')
+    ? 'instagram-login'
+    : 'facebook-page';
+  res
+    .type('text')
+    .send(`Instagram DM auto-reply webhook is running (${mode}).`);
 });
 
 /**
@@ -48,7 +61,10 @@ app.get('/webhook', (req, res) => {
     return res.status(200).send(challenge);
   }
 
-  console.warn('Webhook verification failed', { mode, tokenMatch: token === VERIFY_TOKEN });
+  console.warn('Webhook verification failed', {
+    mode,
+    tokenMatch: token === VERIFY_TOKEN,
+  });
   return res.sendStatus(403);
 });
 
@@ -88,10 +104,11 @@ app.post('/webhook', async (req, res) => {
 
       try {
         await sendTextMessage({
-          pageAccessToken: PAGE_ACCESS_TOKEN,
+          accessToken: ACCESS_TOKEN,
           recipientId: msg.senderId,
           text: AUTO_REPLY_TEXT,
           apiVersion: GRAPH_API_VERSION,
+          igUserId: IG_USER_ID,
         });
         cooldown.markReplied(msg.senderId);
         console.log('Auto-replied to', msg.senderId);
@@ -107,7 +124,7 @@ app.post('/webhook', async (req, res) => {
 function assertConfig() {
   const missing = [];
   if (!VERIFY_TOKEN) missing.push('VERIFY_TOKEN');
-  if (!PAGE_ACCESS_TOKEN) missing.push('PAGE_ACCESS_TOKEN');
+  if (!ACCESS_TOKEN) missing.push('INSTAGRAM_ACCESS_TOKEN or PAGE_ACCESS_TOKEN');
   if (!META_APP_SECRET && SKIP_SIGNATURE_VERIFY !== 'true') {
     missing.push('META_APP_SECRET');
   }
@@ -116,6 +133,10 @@ function assertConfig() {
       'Missing env vars (set them in .env before going live):',
       missing.join(', ')
     );
+  } else if (isInstagramUserToken(ACCESS_TOKEN)) {
+    console.log('Auth mode: Instagram Login (graph.instagram.com)');
+  } else {
+    console.log('Auth mode: Facebook Page (graph.facebook.com)');
   }
 }
 

@@ -4,7 +4,10 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const { verifySignature } = require('../src/verifySignature');
-const { extractInboundMessages } = require('../src/instagram');
+const {
+  extractInboundMessages,
+  isInstagramUserToken,
+} = require('../src/instagram');
 const { ReplyCooldown } = require('../src/cooldown');
 
 describe('verifySignature', () => {
@@ -58,5 +61,12 @@ describe('ReplyCooldown', () => {
     c.markReplied('u1');
     assert.equal(c.shouldReply('u1'), false);
     assert.equal(c.shouldReply('u2'), true);
+  });
+});
+
+describe('isInstagramUserToken', () => {
+  it('detects IG-prefixed tokens', () => {
+    assert.equal(isInstagramUserToken('IGABBxxxx'), true);
+    assert.equal(isInstagramUserToken('EAABxxxx'), false);
   });
 });

@@ -1,25 +1,40 @@
 'use strict';
 
 /**
- * Send a text DM via Meta Graph API (Instagram Messaging / Messenger Platform).
+ * Detect whether a token is an Instagram User token (Instagram Login).
+ * These start with "IG" and must use graph.instagram.com.
+ * @param {string} token
+ * @returns {boolean}
+ */
+function isInstagramUserToken(token) {
+  return typeof token === 'string' && /^IG/i.test(token.trim());
+}
+
+/**
+ * Send a text DM via Meta Graph API.
+ * Supports:
+ * - Instagram Login tokens → graph.instagram.com/me/messages
+ * - Page tokens → graph.facebook.com/me/messages
  *
  * @param {{
- *   pageAccessToken: string,
+ *   accessToken: string,
  *   recipientId: string,
  *   text: string,
  *   apiVersion?: string,
+ *   igUserId?: string,
  *   fetchImpl?: typeof fetch
  * }} options
  */
 async function sendTextMessage({
-  pageAccessToken,
+  accessToken,
   recipientId,
   text,
   apiVersion = 'v21.0',
+  igUserId = 'me',
   fetchImpl = fetch,
 }) {
-  if (!pageAccessToken) {
-    throw new Error('PAGE_ACCESS_TOKEN is missing');
+  if (!accessToken) {
+    throw new Error('ACCESS_TOKEN is missing');
   }
   if (!recipientId) {
     throw new Error('recipientId is required');
@@ -28,19 +43,30 @@ async function sendTextMessage({
     throw new Error('text is required');
   }
 
-  const url = `https://graph.facebook.com/${apiVersion}/me/messages`;
+  const useInstagram = isInstagramUserToken(accessToken);
+  const host = useInstagram
+    ? 'https://graph.instagram.com'
+    : 'https://graph.facebook.com';
+  const pathId = useInstagram ? igUserId || 'me' : 'me';
+  const url = `${host}/${apiVersion}/${pathId}/messages`;
+
+  const body = {
+    recipient: { id: recipientId },
+    message: { text },
+  };
+
+  // messaging_type is for Messenger Platform / Facebook Page tokens
+  if (!useInstagram) {
+    body.messaging_type = 'RESPONSE';
+  }
 
   const response = await fetchImpl(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${pageAccessToken}`,
+      Authorization: `Bearer ${accessToken}`,
     },
-    body: JSON.stringify({
-      recipient: { id: recipientId },
-      message: { text },
-      messaging_type: 'RESPONSE',
-    }),
+    body: JSON.stringify(body),
   });
 
   const payload = await response.json().catch(() => ({}));
@@ -94,4 +120,8 @@ function extractInboundMessages(body) {
   return results;
 }
 
-module.exports = { sendTextMessage, extractInboundMessages };
+module.exports = {
+  sendTextMessage,
+  extractInboundMessages,
+  isInstagramUserToken,
+};
