@@ -147,38 +147,47 @@ async function sendGenericTemplate({
 
 /**
  * Meta often delivers incomplete message_edit webhooks for new Instagram DMs.
- * Resolve mid → sender + text via Graph API.
+ * Resolve mid → sender + text via Graph API (with short retries; IG is eventually consistent).
  */
 async function fetchMessageByMid({
   accessToken,
   mid,
   apiVersion = 'v21.0',
   fetchImpl = fetch,
+  retries = 4,
 }) {
   if (!accessToken || !mid) return null;
 
-  const url = new URL(
-    `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(mid)}`
-  );
-  url.searchParams.set('fields', 'id,message,from,to,created_time');
-  url.searchParams.set('access_token', accessToken);
+  let lastError = null;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, 350 * attempt));
+    }
 
-  const response = await fetchImpl(url);
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const detail =
+    const url = new URL(
+      `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(mid)}`
+    );
+    url.searchParams.set('fields', 'id,message,from,to,created_time');
+    url.searchParams.set('access_token', accessToken);
+
+    const response = await fetchImpl(url);
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok) {
+      return {
+        senderId: payload?.from?.id || null,
+        text: payload?.message || '',
+        mid: payload?.id || mid,
+        username: payload?.from?.username || null,
+      };
+    }
+
+    lastError =
       payload?.error?.message ||
       payload?.error?.error_user_msg ||
       JSON.stringify(payload);
-    throw new Error(`Lookup mid failed ${response.status}: ${detail}`);
   }
 
-  return {
-    senderId: payload?.from?.id || null,
-    text: payload?.message || '',
-    mid: payload?.id || mid,
-    username: payload?.from?.username || null,
-  };
+  throw new Error(`Lookup mid failed: ${lastError}`);
 }
 
 /**

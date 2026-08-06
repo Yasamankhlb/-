@@ -51,7 +51,17 @@ function toQuickReplies(options) {
 function resolveAge(text, payload) {
   if (payload && AGE_BY_PAYLOAD[payload]) return AGE_BY_PAYLOAD[payload];
   const cleaned = String(text || '').trim();
-  return AGE_BY_TEXT[cleaned] || null;
+  if (AGE_BY_TEXT[cleaned]) return AGE_BY_TEXT[cleaned];
+  // Also accept Latin-digit variants of the same labels
+  const normalized = cleaned
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+  for (const opt of AGE_OPTIONS) {
+    const latin = opt.label
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+    if (normalized === latin || cleaned === opt.title) return opt.label;
+  }
+  return null;
 }
 
 function resolveProblem(text, payload) {

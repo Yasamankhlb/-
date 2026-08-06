@@ -19,6 +19,7 @@ const {
   PAGE_ACCESS_TOKEN,
   INSTAGRAM_ACCESS_TOKEN,
   IG_USER_ID = 'me',
+  IG_BUSINESS_ID = '17841404286513145',
   GRAPH_API_VERSION = 'v21.0',
   SKIP_SIGNATURE_VERIFY = 'false',
 } = process.env;
@@ -118,6 +119,16 @@ app.post('/webhook', async (req, res) => {
 
       if (!senderId) {
         console.warn('No senderId after lookup, skip');
+        continue;
+      }
+
+      // Ignore echoes of our own outbound Instagram messages
+      if (
+        senderId === IG_BUSINESS_ID ||
+        senderId === IG_USER_ID ||
+        senderId === String(process.env.PAGE_ID || '')
+      ) {
+        console.log('Skip self/echo message from', senderId);
         continue;
       }
 
