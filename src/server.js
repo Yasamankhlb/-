@@ -4,13 +4,13 @@ require('dotenv').config();
 
 const express = require('express');
 const { verifySignature } = require('./verifySignature');
-const { ReplyCooldown } = require('./cooldown');
 const {
   sendTextMessage,
   extractInboundMessages,
   fetchMessageByMid,
   isInstagramUserToken,
 } = require('./instagram');
+const { IntakeFormStore, handleIntakeForm } = require('./intakeForm');
 
 const {
   PORT = '3000',
@@ -19,8 +19,6 @@ const {
   PAGE_ACCESS_TOKEN,
   INSTAGRAM_ACCESS_TOKEN,
   IG_USER_ID = 'me',
-  AUTO_REPLY_TEXT = 'سلام؛ به زودی به شما جواب خواهم داد',
-  REPLY_COOLDOWN_HOURS = '24',
   GRAPH_API_VERSION = 'v21.0',
   SKIP_SIGNATURE_VERIFY = 'false',
 } = process.env;
@@ -28,7 +26,7 @@ const {
 const ACCESS_TOKEN = INSTAGRAM_ACCESS_TOKEN || PAGE_ACCESS_TOKEN;
 
 const app = express();
-const cooldown = new ReplyCooldown(Number(REPLY_COOLDOWN_HOURS) || 24);
+const formStore = new IntakeFormStore();
 
 // Keep raw body for HMAC verification
 app.use(
@@ -45,12 +43,11 @@ app.get('/', (_req, res) => {
     : 'facebook-page';
   res
     .type('text')
-    .send(`Instagram DM auto-reply webhook is running (${mode}).`);
+    .send(`Instagram intake form webhook is running (${mode}).`);
 });
 
 /**
  * Meta webhook verification (GET)
- * Dashboard → Webhooks → Callback URL = https://YOUR_HOST/webhook
  */
 app.get('/webhook', (req, res) => {
   const mode = req.query['hub.mode'];
@@ -73,21 +70,15 @@ app.get('/webhook', (req, res) => {
  * Incoming Instagram / Messenger events (POST)
  */
 app.post('/webhook', async (req, res) => {
-  // Always acknowledge quickly so Meta does not retry
   res.sendStatus(200);
 
   try {
     console.log(
       'Webhook POST received',
-      JSON.stringify(
-        {
-          object: req.body?.object,
-          entryCount: Array.isArray(req.body?.entry) ? req.body.entry.length : 0,
-          keys: req.body ? Object.keys(req.body) : [],
-        },
-        null,
-        0
-      )
+      JSON.stringify({
+        object: req.body?.object,
+        entryCount: Array.isArray(req.body?.entry) ? req.body.entry.length : 0,
+      })
     );
     console.log('Webhook body:', JSON.stringify(req.body));
 
@@ -110,6 +101,7 @@ app.post('/webhook', async (req, res) => {
     for (const msg of messages) {
       let senderId = msg.senderId;
       let text = msg.text || '';
+      let payload = msg.payload || null;
 
       if (msg.needsLookup && msg.mid) {
         try {
@@ -139,25 +131,28 @@ app.post('/webhook', async (req, res) => {
       console.log('Inbound DM', {
         from: senderId,
         text: text?.slice(0, 80) || '(non-text)',
+        payload,
       });
 
-      if (!cooldown.shouldReply(senderId)) {
-        console.log('Cooldown active, skip reply for', senderId);
-        continue;
-      }
-
       try {
-        await sendTextMessage({
-          accessToken: ACCESS_TOKEN,
-          recipientId: senderId,
-          text: AUTO_REPLY_TEXT,
-          apiVersion: GRAPH_API_VERSION,
-          igUserId: IG_USER_ID,
+        const result = await handleIntakeForm({
+          senderId,
+          text,
+          payload,
+          store: formStore,
+          send: (message) =>
+            sendTextMessage({
+              accessToken: ACCESS_TOKEN,
+              recipientId: senderId,
+              text: message.text,
+              quick_replies: message.quick_replies,
+              apiVersion: GRAPH_API_VERSION,
+              igUserId: IG_USER_ID,
+            }),
         });
-        cooldown.markReplied(senderId);
-        console.log('Auto-replied to', senderId);
+        console.log('Form step →', result);
       } catch (err) {
-        console.error('Failed to send reply:', err.message);
+        console.error('Failed form reply:', err.message);
       }
     }
   } catch (err) {
@@ -190,8 +185,8 @@ if (require.main === module) {
   app.listen(Number(PORT), () => {
     console.log(`Listening on http://0.0.0.0:${PORT}`);
     console.log(`Webhook path: /webhook`);
-    console.log(`Auto-reply: ${AUTO_REPLY_TEXT}`);
+    console.log('Flow: ask age → choose problem (لگن/زانو/دست)');
   });
 }
 
-module.exports = { app };
+module.exports = { app, formStore };
