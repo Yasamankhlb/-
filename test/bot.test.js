@@ -75,6 +75,7 @@ describe('AI-first conversation', () => {
       store,
       send,
       ageAskDelayMs: 0,
+      stepDelayMs: 0,
       askAi: async ({ text, askAge }) => {
         assert.equal(askAge, false);
         return {
@@ -89,10 +90,10 @@ describe('AI-first conversation', () => {
     assert.equal(first.problem, 'لگن');
     assert.equal(first.chips, 'age');
     assert.equal(sent.length, 2);
-    assert.ok(Array.isArray(sent[0].quick_replies)); // visit chips on answer
+    assert.equal(sent[0].quick_replies, undefined);
     assert.match(sent[0].text, /پاسخ منشی/);
     assert.match(sent[1].text, /برای راهنمایی بهتر سن‌تون رو بگید/);
-    assert.ok(Array.isArray(sent[1].quick_replies)); // age chips
+    assert.ok(Array.isArray(sent[1].quick_replies));
 
     const agePick = await handleConversation({
       senderId: 'u1',
@@ -100,30 +101,34 @@ describe('AI-first conversation', () => {
       payload: 'AGE_30_45',
       store,
       send,
+      ageAskDelayMs: 0,
+      stepDelayMs: 0,
       askAi: async () => ({ text: 'should not run', source: 'test' }),
     });
     assert.equal(agePick.savedAge, true);
     assert.equal(agePick.age, '۳۰ تا ۴۵');
     assert.equal(agePick.chips, 'visit');
-    assert.match(sent.at(-1).text, /ثبت شد/);
+    assert.match(sent.at(-1).text, /کدوم نوع ویزیت براتون مناسبه/);
     assert.ok(Array.isArray(sent.at(-1).quick_replies));
 
     const follow = await handleConversation({
       senderId: 'u1',
-      text: 'نوبت می‌خوام',
+      text: 'درد زانو دارم',
       store,
       send,
+      ageAskDelayMs: 0,
+      stepDelayMs: 0,
       askAi: async ({ askAge, age }) => ({
         text: askAge ? 'should not ask age' : `باشه سن ${age}`,
         source: 'test',
-        problem: 'لگن',
-        triage: 'appointment',
+        problem: 'زانو',
+        triage: 'injection_physio',
       }),
     });
     assert.equal(follow.askedAge, false);
     assert.equal(follow.chips, 'visit');
+    assert.match(sent.at(-1).text, /کدوم نوع ویزیت براتون مناسبه/);
     assert.ok(Array.isArray(sent.at(-1).quick_replies));
-    assert.match(sent.at(-1).text, /۳۰ تا ۴۵/);
 
     const visitPick = await handleConversation({
       senderId: 'u1',
@@ -131,12 +136,30 @@ describe('AI-first conversation', () => {
       payload: 'VISIT_IN_PERSON',
       store,
       send,
+      ageAskDelayMs: 0,
+      stepDelayMs: 0,
       askAi: async () => ({ text: 'should not run', source: 'test' }),
     });
     assert.equal(visitPick.savedVisit, true);
     assert.equal(visitPick.preferredVisit, 'نوبت حضوری');
+    assert.equal(visitPick.chips, 'slot');
+    assert.ok(visitPick.slotCount >= 3);
+    assert.match(sent.at(-1).text, /روزهای زوج|ساعت ۲ تا ۸/);
     assert.ok(Array.isArray(sent.at(-1).quick_replies));
-    assert.match(sent.at(-1).text, /حضوری/);
+    assert.ok(sent.at(-1).quick_replies[0].payload.startsWith('SLOT_'));
+
+    const slotPayload = sent.at(-1).quick_replies[0].payload;
+    const slotTitle = sent.at(-1).quick_replies[0].title;
+    const booked = await handleConversation({
+      senderId: 'u1',
+      text: slotTitle,
+      payload: slotPayload,
+      store,
+      send,
+      askAi: async () => ({ text: 'should not run', source: 'test' }),
+    });
+    assert.equal(booked.savedSlot, true);
+    assert.match(sent.at(-1).text, /ثبت شد/);
 
     fs.unlinkSync(tmp);
   });
@@ -195,7 +218,7 @@ describe('AI-first conversation', () => {
       apiKey: '',
     });
     assert.equal(res.source, 'fallback');
-    assert.match(res.text, /نوبت/);
+    assert.match(res.text, /ویزیت|شیشه‌ای/);
     if (prev) process.env.OPENAI_API_KEY = prev;
   });
 });

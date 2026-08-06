@@ -18,6 +18,16 @@ const VISIT_OPTIONS = [
   { title: 'ویزیت آنلاین', payload: 'VISIT_ONLINE', label: 'ویزیت آنلاین' },
 ];
 
+const WEEKDAY_FA = [
+  'یکشنبه',
+  'دوشنبه',
+  'سه‌شنبه',
+  'چهارشنبه',
+  'پنجشنبه',
+  'جمعه',
+  'شنبه',
+];
+
 const AGE_BY_PAYLOAD = Object.fromEntries(AGE_OPTIONS.map((o) => [o.payload, o.label]));
 const AGE_BY_TEXT = Object.fromEntries(AGE_OPTIONS.map((o) => [o.label, o.label]));
 const VISIT_BY_PAYLOAD = Object.fromEntries(
@@ -92,6 +102,68 @@ function toQuickReplies(options) {
   }));
 }
 
+function toFaDigits(value) {
+  return String(value).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+}
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * Random appointment chips on even calendar days, hours 14–20 (۲ تا ۸).
+ * Instagram quick-reply title max length is 20.
+ */
+function generateEvenDaySlots({
+  count = 5,
+  fromDate = new Date(),
+  random = Math.random,
+} = {}) {
+  const hours = [14, 15, 16, 17, 18, 19, 20];
+  const start = new Date(fromDate);
+  start.setHours(0, 0, 0, 0);
+
+  const evenDays = [];
+  for (let i = 1; i <= 40 && evenDays.length < 12; i++) {
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    if (d.getDate() % 2 === 0) evenDays.push(d);
+  }
+
+  const pool = [];
+  for (const d of evenDays) {
+    for (const h of hours) {
+      const y = d.getFullYear();
+      const m = pad2(d.getMonth() + 1);
+      const day = pad2(d.getDate());
+      const iso = `${y}-${m}-${day}`;
+      const time = `${pad2(h)}:00`;
+      const weekday = WEEKDAY_FA[d.getDay()];
+      // e.g. "۴ شنبه ۱۶:۰۰" — keep ≤ 20 chars
+      const title = toFaDigits(`${d.getDate()} ${weekday} ${h}:۰۰`);
+      pool.push({
+        title: title.slice(0, 20),
+        payload: `SLOT_${iso}_${pad2(h)}00`,
+        label: `${weekday} ${toFaDigits(d.getDate())} — ساعت ${toFaDigits(h)}`,
+        iso,
+        hour: h,
+      });
+    }
+  }
+
+  const slots = [];
+  const used = new Set();
+  while (slots.length < count && used.size < pool.length) {
+    const idx = Math.floor(random() * pool.length);
+    if (used.has(idx)) continue;
+    used.add(idx);
+    slots.push(pool[idx]);
+  }
+  return slots.sort((a, b) =>
+    a.iso === b.iso ? a.hour - b.hour : a.iso.localeCompare(b.iso)
+  );
+}
+
 function resolveAge(text, payload) {
   if (payload && AGE_BY_PAYLOAD[payload]) return AGE_BY_PAYLOAD[payload];
   const cleaned = String(text || '').trim();
@@ -119,17 +191,53 @@ function resolveVisit(text, payload) {
   return null;
 }
 
+function resolveSlot(text, payload, offeredSlots = []) {
+  if (payload && String(payload).startsWith('SLOT_')) {
+    const found = offeredSlots.find((s) => s.payload === payload);
+    if (found) return found;
+    return { payload, label: String(text || payload), title: String(text || payload) };
+  }
+  const cleaned = String(text || '').trim();
+  const byTitle = offeredSlots.find((s) => s.title === cleaned || s.label === cleaned);
+  return byTitle || null;
+}
+
 const AGE_ASK_TEXT = 'برای راهنمایی بهتر سن‌تون رو بگید.';
-const VISIT_ASK_TEXT = 'برای ادامه، یکی از گزینه‌های زیر را انتخاب کنید:';
+const VISIT_ASK_TEXT = 'کدوم نوع ویزیت براتون مناسبه؟';
+const SLOT_ASK_TEXT =
+  'لطفاً یکی از زمان‌های زیر را انتخاب کنید (روزهای زوج، ساعت ۲ تا ۸):';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function askVisitType(send) {
+  await send({
+    text: VISIT_ASK_TEXT,
+    quick_replies: toQuickReplies(VISIT_OPTIONS),
+  });
+}
+
+async function askSlotChips(send, store, senderId, sessionExtra = {}) {
+  const slots = generateEvenDaySlots({ count: 5 });
+  store.set(senderId, {
+    ...store.get(senderId),
+    ...sessionExtra,
+    offeredSlots: slots,
+    step: 'chatting',
+  });
+  await send({
+    text: SLOT_ASK_TEXT,
+    quick_replies: toQuickReplies(slots),
+  });
+  return slots;
+}
+
 /**
- * Always end with glass chips:
- * - if age missing → age chips
- * - otherwise → visit chips (حضوری / آنلاین)
+ * Flow:
+ * 1) answer content
+ * 2) ask visit type with glass chips (never free-text day)
+ * 3) after visit type → random even-day slots 2–8 as glass chips
  */
 async function handleConversation({
   senderId,
@@ -139,15 +247,45 @@ async function handleConversation({
   send,
   askAi,
   ageAskDelayMs = 1200,
+  stepDelayMs = 600,
 }) {
   const session = store.get(senderId);
   const incoming = String(text || '').trim();
   const ageValue = resolveAge(incoming, payload);
   const visitValue = resolveVisit(incoming, payload);
+  const slotValue = resolveSlot(incoming, payload, session.offeredSlots || []);
   const wantsRestart =
     ['شروع', 'start', 'از اول', 'فرم'].includes(incoming.toLowerCase());
 
-  // Age chip
+  // Slot chip
+  if (slotValue) {
+    const visit = session.preferredVisit || 'نوبت';
+    store.set(senderId, {
+      step: 'chatting',
+      age: session.age,
+      problem: session.problem,
+      preferredVisit: visit,
+      bookedSlot: slotValue.label || slotValue.title,
+      offeredSlots: session.offeredSlots || [],
+      history: session.history || [],
+    });
+    await send({
+      text:
+        `ثبت شد.\n` +
+        `نوع ویزیت: ${visit}\n` +
+        `زمان: ${slotValue.label || slotValue.title}\n\n` +
+        'اگر نیاز به تغییر داشتید دوباره نوع ویزیت را انتخاب کنید.',
+      quick_replies: toQuickReplies(VISIT_OPTIONS),
+    });
+    return {
+      step: 'chatting',
+      savedSlot: true,
+      bookedSlot: slotValue.label || slotValue.title,
+      chips: 'visit',
+    };
+  }
+
+  // Age chip → then ask visit type (not day)
   if (ageValue) {
     store.set(senderId, {
       step: 'chatting',
@@ -156,17 +294,15 @@ async function handleConversation({
       history: session.history || [],
     });
     await send({
-      text:
-        `متشکرم، سن‌تان ثبت شد: ${ageValue}.\n` +
-        'حالا بفرمایید نوبت حضوری می‌خواهید یا ویزیت آنلاین؟',
-      quick_replies: toQuickReplies(VISIT_OPTIONS),
+      text: `متشکرم، سن‌تان ثبت شد: ${ageValue}.`,
     });
+    await sleep(stepDelayMs);
+    await askVisitType(send);
     return { step: 'chatting', age: ageValue, savedAge: true, chips: 'visit' };
   }
 
-  // Visit chip
+  // Visit type chip → even-day random slots
   if (visitValue) {
-    const kind = visitValue === 'ویزیت آنلاین' ? 'آنلاین' : 'حضوری';
     store.set(senderId, {
       step: 'chatting',
       age: session.age,
@@ -175,17 +311,21 @@ async function handleConversation({
       history: session.history || [],
     });
     await send({
-      text:
-        `عالی، ${visitValue} ثبت شد.\n` +
-        `بفرمایید چه روز و بازه ساعتی برای نوبت ${kind} مناسب‌تر است.`,
-      quick_replies: toQuickReplies(VISIT_OPTIONS),
+      text: `عالی، «${visitValue}» انتخاب شد.`,
+    });
+    await sleep(stepDelayMs);
+    const slots = await askSlotChips(send, store, senderId, {
+      preferredVisit: visitValue,
+      age: session.age,
+      problem: session.problem,
     });
     return {
       step: 'chatting',
       age: session.age,
       preferredVisit: visitValue,
       savedVisit: true,
-      chips: 'visit',
+      chips: 'slot',
+      slotCount: slots.length,
     };
   }
 
@@ -195,6 +335,8 @@ async function handleConversation({
       age: undefined,
       problem: undefined,
       preferredVisit: undefined,
+      bookedSlot: undefined,
+      offeredSlots: [],
       history: [],
     });
   }
@@ -224,16 +366,13 @@ async function handleConversation({
   store.appendHistory(
     senderId,
     'assistant',
-    askAge ? `${answerText}\n\n${AGE_ASK_TEXT}` : answerText
+    askAge ? `${answerText}\n\n${AGE_ASK_TEXT}` : `${answerText}\n\n${VISIT_ASK_TEXT}`
   );
 
+  // 1) medical answer (no free-text day ask)
+  await send({ text: answerText });
+
   if (askAge) {
-    // Answer first (still with visit chips so glass options always exist),
-    // then age chips as the focused next step.
-    await send({
-      text: answerText,
-      quick_replies: toQuickReplies(VISIT_OPTIONS),
-    });
     await sleep(ageAskDelayMs);
     await send({
       text: AGE_ASK_TEXT,
@@ -250,11 +389,9 @@ async function handleConversation({
     };
   }
 
-  // Age known → answer + visit glass chips (always)
-  await send({
-    text: answerText,
-    quick_replies: toQuickReplies(VISIT_OPTIONS),
-  });
+  // 2) always ask visit type with glass chips
+  await sleep(ageAskDelayMs);
+  await askVisitType(send);
 
   return {
     step: 'chatting',
@@ -272,9 +409,12 @@ module.exports = {
   handleConversation,
   resolveAge,
   resolveVisit,
+  resolveSlot,
+  generateEvenDaySlots,
   AGE_OPTIONS,
   VISIT_OPTIONS,
   AGE_ASK_TEXT,
   VISIT_ASK_TEXT,
+  SLOT_ASK_TEXT,
   toQuickReplies,
 };
