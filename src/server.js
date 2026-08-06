@@ -11,6 +11,7 @@ const {
   isInstagramUserToken,
 } = require('./instagram');
 const { IntakeFormStore, handleIntakeForm } = require('./intakeForm');
+const { secretaryReply } = require('./secretary');
 
 const {
   PORT = '3000',
@@ -41,9 +42,10 @@ app.get('/', (_req, res) => {
   const mode = isInstagramUserToken(ACCESS_TOKEN || '')
     ? 'instagram-login'
     : 'facebook-page';
+  const ai = process.env.OPENAI_API_KEY ? 'ai-on' : 'ai-fallback';
   res
     .type('text')
-    .send(`Instagram glass-option intake bot is running (${mode}).`);
+    .send(`Instagram medical-secretary bot (${mode}, ${ai}).`);
 });
 
 app.get('/webhook', (req, res) => {
@@ -62,6 +64,17 @@ app.get('/webhook', (req, res) => {
   });
   return res.sendStatus(403);
 });
+
+async function replyText(senderId, text, quick_replies) {
+  return sendTextMessage({
+    accessToken: ACCESS_TOKEN,
+    recipientId: senderId,
+    text,
+    quick_replies,
+    apiVersion: GRAPH_API_VERSION,
+    igUserId: IG_USER_ID,
+  });
+}
 
 app.post('/webhook', async (req, res) => {
   res.sendStatus(200);
@@ -122,7 +135,6 @@ app.post('/webhook', async (req, res) => {
         continue;
       }
 
-      // Ignore echoes of our own outbound Instagram messages
       if (
         senderId === IG_BUSINESS_ID ||
         senderId === IG_USER_ID ||
@@ -145,18 +157,24 @@ app.post('/webhook', async (req, res) => {
           payload,
           store: formStore,
           send: (message) =>
-            sendTextMessage({
-              accessToken: ACCESS_TOKEN,
-              recipientId: senderId,
-              text: message.text,
-              quick_replies: message.quick_replies,
-              apiVersion: GRAPH_API_VERSION,
-              igUserId: IG_USER_ID,
-            }),
+            replyText(senderId, message.text, message.quick_replies),
         });
         console.log('Form step →', result);
+
+        if (result?.handoffToAi) {
+          const ai = await secretaryReply({
+            text,
+            age: result.age,
+            problem: result.problem,
+            history: result.history || [],
+          });
+          formStore.appendHistory(senderId, 'user', text);
+          formStore.appendHistory(senderId, 'assistant', ai.text);
+          await replyText(senderId, ai.text);
+          console.log('Secretary replied via', ai.source);
+        }
       } catch (err) {
-        console.error('Failed form reply:', err.message);
+        console.error('Failed form/AI reply:', err.message);
       }
     }
   } catch (err) {
@@ -171,12 +189,15 @@ function assertConfig() {
   if (!META_APP_SECRET && SKIP_SIGNATURE_VERIFY !== 'true') {
     missing.push('META_APP_SECRET');
   }
-  if (missing.length) {
-    console.warn('Missing env vars:', missing.join(', '));
+  if (missing.length) console.warn('Missing env vars:', missing.join(', '));
+  if (!process.env.OPENAI_API_KEY) {
+    console.warn(
+      'OPENAI_API_KEY missing — secretary uses safe fallback replies until you add a key'
+    );
   } else {
     console.log(
-      'Auth mode:',
-      isInstagramUserToken(ACCESS_TOKEN) ? 'Instagram Login' : 'Facebook Page'
+      'Secretary AI enabled',
+      process.env.OPENAI_MODEL || 'gpt-4o-mini'
     );
   }
 }
@@ -186,7 +207,7 @@ assertConfig();
 if (require.main === module) {
   app.listen(Number(PORT), () => {
     console.log(`Listening on http://0.0.0.0:${PORT}`);
-    console.log('In-app glass options: age ranges → لگن/زانو/دست');
+    console.log('Flow: age → problem → AI medical secretary chat');
   });
 }
 
