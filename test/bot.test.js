@@ -73,21 +73,24 @@ describe('AI-first conversation', () => {
       text: 'MRI لگن نرمال است ولی تیلت دارم',
       store,
       send,
-      askAi: async ({ text, askAge }) => ({
-        text:
-          'پاسخ منشی درباره ' +
-          text.slice(0, 10) +
-          (askAge ? '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.' : ''),
-        source: 'test',
-        problem: 'لگن',
-      }),
+      ageAskDelayMs: 0,
+      askAi: async ({ text, askAge }) => {
+        assert.equal(askAge, false);
+        return {
+          text: 'پاسخ منشی درباره ' + text.slice(0, 10),
+          source: 'test',
+          problem: 'لگن',
+        };
+      },
     });
 
     assert.equal(first.askedAge, true);
     assert.equal(first.problem, 'لگن');
-    assert.equal(sent.length, 1);
-    assert.ok(Array.isArray(sent[0].quick_replies));
-    assert.match(sent[0].text, /برای راهنمایی بهتر سن‌تون رو بگید/);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0].quick_replies, undefined);
+    assert.match(sent[0].text, /پاسخ منشی/);
+    assert.match(sent[1].text, /برای راهنمایی بهتر سن‌تون رو بگید/);
+    assert.ok(Array.isArray(sent[1].quick_replies));
 
     const agePick = await handleConversation({
       senderId: 'u1',

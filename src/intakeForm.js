@@ -97,11 +97,18 @@ function resolveAge(text, payload) {
   return null;
 }
 
+const AGE_ASK_TEXT = 'برای راهنمایی بهتر سن‌تون رو بگید.';
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * AI-first flow:
- * - answer first
- * - if age missing, soft-ask age with glass chips after the answer
- * - if user taps age, save and acknowledge
+ * 1) send the answer alone
+ * 2) after a short delay, soft-ask age with glass chips
+ *    (Instagram can reorder two quick sends — delay keeps order)
+ * 3) if user taps age, save and acknowledge
  */
 async function handleConversation({
   senderId,
@@ -110,6 +117,7 @@ async function handleConversation({
   store,
   send,
   askAi,
+  ageAskDelayMs = 1200,
 }) {
   const session = store.get(senderId);
   const incoming = String(text || '').trim();
@@ -143,13 +151,16 @@ async function handleConversation({
   const current = store.get(senderId);
   const askAge = !current.age;
 
+  // Never put the age ask inside the answer bubble — send it second.
   const ai = await askAi({
     text: incoming,
     age: current.age,
     problem: current.problem,
-    askAge,
+    askAge: false,
     history: current.history || [],
   });
+
+  const answerText = String(ai.text || '').trim();
 
   store.set(senderId, {
     step: 'chatting',
@@ -158,15 +169,22 @@ async function handleConversation({
     history: current.history || [],
   });
   store.appendHistory(senderId, 'user', incoming);
-  store.appendHistory(senderId, 'assistant', ai.text);
+  store.appendHistory(
+    senderId,
+    'assistant',
+    askAge ? `${answerText}\n\n${AGE_ASK_TEXT}` : answerText
+  );
 
+  // 1) answer first
+  await send({ text: answerText });
+
+  // 2) then age chips, after delay so Instagram keeps order
   if (askAge) {
+    await sleep(ageAskDelayMs);
     await send({
-      text: ai.text,
+      text: AGE_ASK_TEXT,
       quick_replies: toQuickReplies(AGE_OPTIONS),
     });
-  } else {
-    await send({ text: ai.text });
   }
 
   return {
@@ -183,5 +201,6 @@ module.exports = {
   handleConversation,
   resolveAge,
   AGE_OPTIONS,
+  AGE_ASK_TEXT,
   toQuickReplies,
 };
