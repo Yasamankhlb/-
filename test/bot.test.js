@@ -184,6 +184,7 @@ describe('AI-first conversation', () => {
     });
     assert.match(text, /قرص|گین|دایرکت/);
     assert.doesNotMatch(text, /MRI لگن نرمال/);
+    assert.doesNotMatch(text, /۴۵ تا ۶۰|سن حدودی/);
     assert.match(text, /ویزیت حضوری|کاندید/);
     assert.equal(detectTriage(userText), 'surgery');
   });

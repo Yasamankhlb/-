@@ -344,12 +344,13 @@ async function handleConversation({
   const current = store.get(senderId);
   const askAge = !current.age;
 
+  // Reply ONLY from this message's text — never inject stored age/problem/history.
   const ai = await askAi({
     text: incoming,
-    age: current.age,
-    problem: current.problem,
+    age: null,
+    problem: null,
     askAge: false,
-    history: current.history || [],
+    history: [],
   });
 
   const answerText = String(ai.text || '').trim();

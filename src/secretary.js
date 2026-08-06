@@ -25,8 +25,8 @@ const CTA = {
 const SYSTEM_PROMPT = `تو منشی هوشمند یک مطب مرتبط با مشکلات اسکلتی-عضلانی (لگن، زانو، دست، سیاتیک) هستی و در دایرکت اینستاگرام پاسخ می‌دهی.
 
 هدف:
-1) فقط به همین پیام فعلی کاربر جواب بده
-2) جواب قبلی را تکرار نکن مگر ادامه همان موضوع باشد
+1) فقط به همین پیام فعلی کاربر جواب بده؛ هیچ چیزی از پیام‌های قبلی قاطی نکن
+2) سن را فقط اگر داخل همین پیام آمده بنویس؛ هرگز سن را حدس نزن یا از حافظه ننویس
 3) مثل منشی حرفه‌ای باش؛ نه پزشک تشخیص‌دهنده
 4) هر پاسخ پزشکی باید تهش با ترغیب به نوع ویزیت مناسب تمام شود
 5) روز و ساعت را خودت نپرس؛ سیستم جداگانه با گزینه شیشه‌ای می‌پرسد
@@ -43,13 +43,13 @@ const SYSTEM_PROMPT = `تو منشی هوشمند یک مطب مرتبط با م
 - تشخیص قطعی و تجویز دارو نده
 - اموجی زیاد نگذار`;
 
-function buildUserContext({ age, problem, text, askAge }) {
+function buildUserContext({ text, askAge }) {
   return (
-    `اطلاعات پرونده:\n` +
-    `- سن: ${age || 'نامشخص'}\n` +
-    `- ناحیه مشکل (اگر مشخص): ${problem || 'نامشخص'}\n` +
+    `قواعد مهم:\n` +
+    `- فقط و فقط به پیام فعلی زیر جواب بده\n` +
+    `- از سن، سابقه، یا موضوع پیام‌های قبلی استفاده نکن مگر داخل همین متن آمده باشد\n` +
+    `- سن را حدس نزن و ننویس مگر کاربر در همین پیام سن گفته باشد\n` +
     `- باید ته پاسخ سن بپرسی؟ ${askAge ? 'بله، خیلی کوتاه' : 'خیر'}\n\n` +
-    `مهم: فقط به پیام فعلی جواب بده و حتماً با CTA ویزیت مناسب تمام کن.\n\n` +
     `پیام فعلی کاربر:\n${text}`
   );
 }
@@ -110,8 +110,11 @@ function detectTriage(text) {
   return 'mild';
 }
 
-function ageHint(age) {
-  return age ? ` با توجه به سن حدودی ${age}،` : '';
+function ageHint(_age) {
+  // Never inject age into medical replies unless the user wrote it in THIS message.
+  // Callers must pass age only when extracted from the current text; we still skip
+  // mentioning it to avoid sounding like we assumed age.
+  return '';
 }
 
 function withVisitCta(core, triage, { askAge = false } = {}) {
@@ -140,9 +143,10 @@ function withVisitCta(core, triage, { askAge = false } = {}) {
 /**
  * Content-based fallback: choose reply from THIS message only.
  */
-function fallbackSecretaryReply({ age, problem, text, askAge }) {
+function fallbackSecretaryReply({ age: _age, problem, text, askAge }) {
   const t = String(text || '');
-  const area = detectProblemFromText(t) || problem || 'ناحیه موردنظر';
+  // Only from THIS message — ignore stored problem unless text has no area cue.
+  const area = detectProblemFromText(t) || 'ناحیه موردنظر';
   const triage = detectTriage(t);
 
   let core;
@@ -171,9 +175,7 @@ function fallbackSecretaryReply({ age, problem, text, askAge }) {
     /قرص\s*چاقی|مگابیسیک|گین\s*آپ|گیناپ|مکمل|دوره\s*قرص|از\s*قرص/.test(t)
   ) {
     core =
-      'پیام‌تون را کامل خواندم. اینکه آیا آن دوره‌های قرص چاقی/گین‌آپ باعث این حمله‌های شدید شده، در دایرکت قطعی نیست؛ خیلی از این فراورده‌ها استاندارد شفاف ندارند.' +
-      ageHint(age) +
-      ' همان اپیزودهایی که صبح نمی‌توانستید حرکت کنید مهم است و نباید ساده گرفته شود. فعلاً مصرف خودسرانه را تکرار نکنید.';
+      'پیام‌تون را کامل خواندم. اینکه آیا آن دوره‌های قرص چاقی/گین‌آپ باعث این حمله‌های شدید شده، در دایرکت قطعی نیست؛ خیلی از این فراورده‌ها استاندارد شفاف ندارند. همان اپیزودهایی که صبح نمی‌توانستید حرکت کنید مهم است و نباید ساده گرفته شود. فعلاً مصرف خودسرانه را تکرار نکنید.';
     return withVisitCta(core, 'surgery', { askAge });
   }
 
@@ -184,17 +186,13 @@ function fallbackSecretaryReply({ age, problem, text, askAge }) {
     /درد|لگن|پا|سیاتیک|روماتیسم/.test(t)
   ) {
     core =
-      'حمله درد شدید با ناتوانی در حرکت/چرخش را نباید ساده گرفت، حتی اگر سونو یا آزمایش نرمال بوده.' +
-      ageHint(age) +
-      ' نرمال بودن بعضی تصویرها ردکننده سیاتیک یا مشکل مکانیکی نیست. فعلاً از بلند کردن سنگین و حرکات تشدیدکننده پرهیز کنید.';
+      'حمله درد شدید با ناتوانی در حرکت/چرخش را نباید ساده گرفت، حتی اگر سونو یا آزمایش نرمال بوده. نرمال بودن بعضی تصویرها ردکننده سیاتیک یا مشکل مکانیکی نیست. فعلاً از بلند کردن سنگین و حرکات تشدیدکننده پرهیز کنید.';
     return withVisitCta(core, 'surgery', { askAge });
   }
 
   if (/سیاتیک|روماتیسم|sciatica/i.test(t)) {
     core =
-      'متوجه شدم سیاتیک/روماتیسم مطرح شده.' +
-      ageHint(age) +
-      ' اگر درد تیرکشنده به پا، گزگز یا محدودیت حرکت دارید، بهتر است مسیر درمان (فیزیوتراپی یا در صورت نیاز تزریق) بعد از معاینه مشخص شود.';
+      'متوجه شدم سیاتیک/روماتیسم مطرح شده. اگر درد تیرکشنده به پا، گزگز یا محدودیت حرکت دارید، بهتر است مسیر درمان (فیزیوتراپی یا در صورت نیاز تزریق) بعد از معاینه مشخص شود.';
     return withVisitCta(core, 'injection_physio', { askAge });
   }
 
@@ -209,38 +207,33 @@ function fallbackSecretaryReply({ age, problem, text, askAge }) {
 
   if (/درد|تورم|التهاب|گزگز|تیر\s*میکش/.test(t)) {
     core =
-      `متوجه ناراحتی ${area} شدم.` +
-      ageHint(age) +
-      ' فعلاً از فشار و حرکت دردناک پرهیز کنید.';
+      `متوجه ناراحتی ${area} شدم. فعلاً از فشار و حرکت دردناک پرهیز کنید.`;
     return withVisitCta(core, 'injection_physio', { askAge });
   }
 
   core =
-    'پیام‌تون را خواندم.' +
-    ageHint(age) +
-    ` اگر ${area} فقط گاه‌گاهی اذیت می‌کند، مراقبت ساده و پیگیری سبک کافی است؛ اگر درد یا محدودیت بیشتر شد بگویید.`;
+    `پیام‌تون را خواندم. اگر ${area} فقط گاه‌گاهی اذیت می‌کند، مراقبت ساده و پیگیری سبک کافی است؛ اگر درد یا محدودیت بیشتر شد بگویید.`;
   return withVisitCta(core, 'mild', { askAge });
 }
 
 async function secretaryReply({
   text,
-  age,
-  problem,
+  age: _ignoredAge,
+  problem: _ignoredProblem,
   askAge = false,
-  history = [],
+  history: _ignoredHistory = [],
   apiKey = process.env.OPENAI_API_KEY,
   baseUrl = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
   model = process.env.OPENAI_MODEL || 'gpt-4o-mini',
   fetchImpl = fetch,
 }) {
-  const inferredProblem = detectProblemFromText(text) || problem || null;
+  // Strict: reply from THIS message only — ignore session age/problem/history.
+  const inferredProblem = detectProblemFromText(text);
   const triage = detectTriage(text);
 
   if (!apiKey) {
     return {
       text: fallbackSecretaryReply({
-        age,
-        problem: inferredProblem,
         text,
         askAge,
       }),
@@ -252,12 +245,9 @@ async function secretaryReply({
 
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
-    ...history.slice(-8),
     {
       role: 'user',
       content: buildUserContext({
-        age,
-        problem: inferredProblem,
         text,
         askAge,
       }),
@@ -283,12 +273,7 @@ async function secretaryReply({
   if (!response.ok) {
     console.error('Secretary AI error:', payload?.error?.message || payload);
     return {
-      text: fallbackSecretaryReply({
-        age,
-        problem: inferredProblem,
-        text,
-        askAge,
-      }),
+      text: fallbackSecretaryReply({ text, askAge }),
       source: 'fallback_error',
       problem: inferredProblem,
       triage,
@@ -300,12 +285,7 @@ async function secretaryReply({
     content = withVisitCta(content, triage, { askAge: false });
     if (askAge) content += '\n\nبرای راهنمایی بهتر سن‌تون رو بگید.';
   } else if (!content) {
-    content = fallbackSecretaryReply({
-      age,
-      problem: inferredProblem,
-      text,
-      askAge,
-    });
+    content = fallbackSecretaryReply({ text, askAge });
   }
 
   return {
